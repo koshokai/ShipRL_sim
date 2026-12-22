@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI 学开船 航行回放</title>
+<meta name="claude:search" content="一个船舶自动避让模拟器的交互式回放页面。在俯视海图上播放几艘船各自驶向目的地的过程，有 3D 实景和平面海图两种视图，可以暂停、拖动时间轴、切换场景，并对比未训练的直航策略和强化学习训练后的 AI。旁边有每艘船的状态卡片和中文实况解说，下方有大量随机测试的整体到达率。海图风格，支持深色模式。又名 ShipRL 回放、多船避碰可视化。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Serif+SC:wght@600;900&display=swap" rel="stylesheet">
+<style>
+/* 设计思路：一张航海图。左边是会动的海图，右边是「船长们在做什么」的解说；洋红色取自真实海图上的航标色。 */
+:root {
+  --bg: #edf1f4;
+  --panel: #ffffff;
+  --ink: #13263a;
+  --ink-2: #566879;
+  --line: #d2dbe2;
+  --sea: #e4eff7;
+  --sea-grid: #f4f9fc;
+  --shallow: #c3dcef;
+  --land: #f0e2b2;
+  --land-edge: #a9966b;
+  --accent: #b0237c;
+  --good: #17794a;
+  --warn: #b86a00;
+  --bad: #c92a2a;
+  --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600;
+  --s5: #ee7fac; --s6: #008a17; --s7: #6a4ce2; --s8: #ec4647;
+  --sky3d: #d6eaf5; --sea3d: #8fc6e4; --shallow3d: #c4e6ef; --sand3d: #f0dfa8; --hill3d: #7fb866; --tree3d: #3f8a4c; --light3d: 0.95;
+  --font-display: "Noto Serif SC", "Songti SC", "SimSun", serif;
+  --font-body: system-ui, -apple-system, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0b1520; --panel: #121f2e; --ink: #e4edf5; --ink-2: #93a6b8; --line: #263a4f;
+    --sea: #0f2236; --sea-grid: #142a41; --shallow: #1a3a58; --land: #4a452f; --land-edge: #8a8055;
+    --accent: #ea72bd; --good: #3fbf7f; --warn: #e8a13a; --bad: #f06a6a;
+    --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05;
+    --s5: #e24d8b; --s6: #0aac23; --s7: #9887ef; --s8: #eb6263;
+    --sky3d: #0a1422; --sea3d: #174268; --shallow3d: #24607f; --sand3d: #9a8c5f; --hill3d: #45784d; --tree3d: #2a5a35; --light3d: 0.85;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0b1520; --panel: #121f2e; --ink: #e4edf5; --ink-2: #93a6b8; --line: #263a4f;
+  --sea: #0f2236; --sea-grid: #142a41; --shallow: #1a3a58; --land: #4a452f; --land-edge: #8a8055;
+  --accent: #ea72bd; --good: #3fbf7f; --warn: #e8a13a; --bad: #f06a6a;
+  --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05;
+  --s5: #e24d8b; --s6: #0aac23; --s7: #9887ef; --s8: #eb6263;
+  --sky3d: #0a1422; --sea3d: #174268; --shallow3d: #24607f; --sand3d: #9a8c5f; --hill3d: #45784d; --tree3d: #2a5a35; --light3d: 0.85;
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body {
+  background: var(--bg); color: var(--ink);
+  font-family: var(--font-body); font-size: 15px; line-height: 1.6;
+  font-variant-numeric: tabular-nums;
+}
+.wrap { max-width: 1180px; margin: 0 auto; padding: 28px 20px 48px; display: flex; flex-direction: column; gap: 22px; }
+button { font: inherit; color: inherit; cursor: pointer; }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+header { display: flex; flex-direction: column; gap: 8px; }
+.eyebrow { font-size: 12px; letter-spacing: .18em; color: var(--accent); font-weight: 600; }
+h1 { font-family: var(--font-display); font-weight: 900; font-size: clamp(28px, 4.4vw, 44px); line-height: 1.15; margin: 0; text-wrap: balance; }
+.lede { max-width: 40em; margin: 0; color: var(--ink-2); font-size: 16px; }
+h2 { font-family: var(--font-display); font-weight: 600; font-size: 20px; margin: 0; }
+
+/* 场景与策略选择 */
+.pickers { display: flex; flex-direction: column; gap: 12px; }
+.tabs { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.tabs .label { font-size: 13px; color: var(--ink-2); margin-right: 4px; }
+.tab { border: 1px solid var(--line); background: transparent; border-radius: 999px; padding: 5px 14px; font-size: 14px; }
+.tab[aria-pressed="true"] { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+.versus { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.pilot {
+  text-align: left; border: 1.5px solid var(--line); background: var(--panel); border-radius: 10px;
+  padding: 12px 14px; display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; align-items: center;
+}
+.pilot[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.pilot .who { font-weight: 700; font-size: 16px; }
+.pilot .how { grid-column: 1; font-size: 13px; color: var(--ink-2); }
+.pilot .score { grid-row: 1 / span 2; grid-column: 2; text-align: right; font-size: 13px; color: var(--ink-2); line-height: 1.3; }
+.pilot .score b { display: block; font-family: var(--font-display); font-size: 26px; font-weight: 900; color: var(--ink); }
+.pilot .score b.all { color: var(--good); }
+.pilot .score b.none { color: var(--bad); }
+
+/* 主体：海图 + 侧栏 */
+.stage { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(280px, 1fr); gap: 18px; align-items: start; }
+.chart-box { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.chart { position: relative; width: 100%; aspect-ratio: 1; border-radius: 6px; overflow: hidden; border: 1px solid var(--land-edge); }
+.chart canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.chart[data-view="3d"] { aspect-ratio: 4 / 3; }
+.chart[data-view="3d"] #chart, .chart[data-view="2d"] #view3d, .chart[data-view="2d"] #camBtns { display: none; }
+#view3d { position: absolute; inset: 0; }
+.overlay { position: absolute; top: 10px; display: flex; gap: 6px; z-index: 2; }
+.overlay.tl { left: 10px; } .overlay.tr { right: 10px; }
+.overlay button { border: 1px solid var(--line); background: color-mix(in srgb, var(--panel) 92%, transparent); border-radius: 999px; padding: 4px 12px; font-size: 13px; }
+.overlay button[aria-pressed="true"] { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+.seg { display: flex; gap: 6px; }
+.caption {
+  position: absolute; left: 10px; right: 10px; bottom: 10px; margin: 0; padding: 7px 12px;
+  background: color-mix(in srgb, var(--panel) 92%, transparent); border-left: 4px solid var(--ink-2);
+  border-radius: 4px; font-size: 15px; font-weight: 600; min-height: 38px; display: flex; align-items: center;
+}
+.caption[data-type="avoid"], .caption[data-type="close"] { border-left-color: var(--warn); }
+.caption[data-type="arrive"] { border-left-color: var(--good); }
+.caption[data-type="crash"] { border-left-color: var(--bad); }
+
+.transport { display: grid; grid-template-columns: auto 1fr auto; gap: 12px; align-items: center; }
+.play { width: 44px; height: 44px; border-radius: 50%; border: 0; background: var(--accent); color: #fff; font-size: 16px; display: grid; place-items: center; }
+.scrub { position: relative; padding-top: 12px; min-width: 0; }
+.scrub input { width: 100%; margin: 0; accent-color: var(--accent); display: block; }
+.ticks { position: absolute; left: 8px; right: 8px; top: 0; height: 10px; pointer-events: none; }
+.ticks i { position: absolute; top: 2px; width: 3px; height: 8px; border-radius: 2px; background: var(--ink-2); transform: translateX(-50%); opacity: .55; }
+.ticks i[data-type="avoid"], .ticks i[data-type="close"] { background: var(--warn); opacity: .9; }
+.ticks i[data-type="arrive"] { background: var(--good); opacity: 1; }
+.ticks i[data-type="crash"] { background: var(--bad); opacity: 1; }
+.clock { font-size: 14px; color: var(--ink-2); white-space: nowrap; }
+.clock b { color: var(--ink); font-size: 17px; }
+.speed { display: flex; gap: 6px; align-items: center; font-size: 13px; color: var(--ink-2); flex-wrap: wrap; }
+.speed .tab { padding: 2px 11px; font-size: 13px; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 13px; color: var(--ink-2); margin: 0; padding: 0; list-style: none; }
+.legend li { display: flex; align-items: center; gap: 6px; }
+.legend svg { flex: none; }
+
+.side { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+.fleet { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; max-height: 372px; overflow-y: auto; }
+.fleet li { display: grid; grid-template-columns: 26px 1fr auto; gap: 2px 10px; align-items: center; padding: 6px 6px; border-radius: 8px; }
+.fleet li.follow { box-shadow: inset 0 0 0 1.5px var(--accent); }
+.fleet li { cursor: pointer; }
+.fleet li:hover, .fleet li.focus { background: color-mix(in srgb, var(--ink) 6%, transparent); }
+.badge { grid-row: 1 / span 2; width: 26px; height: 26px; font-variant-numeric: normal; letter-spacing: -0.03em; border-radius: 50%; display: grid; place-items: center; color: #fff; font-weight: 700; font-size: 13px; }
+.fleet .name { font-weight: 600; font-size: 14px; }
+.fleet .meta { grid-column: 2 / span 2; font-size: 12.5px; color: var(--ink-2); }
+.pill { font-size: 12.5px; padding: 1px 9px; border-radius: 999px; border: 1px solid var(--line); color: var(--ink-2); white-space: nowrap; }
+.pill[data-s="avoid"] { border-color: var(--warn); color: var(--warn); }
+.pill[data-s="done"] { border-color: var(--good); color: var(--good); }
+.pill[data-s="lost"] { border-color: var(--bad); color: var(--bad); }
+
+.feed { list-style: none; margin: 0; padding: 0; max-height: 300px; overflow-y: auto; display: flex; flex-direction: column; }
+.feed button { width: 100%; text-align: left; background: none; border: 0; border-left: 3px solid var(--line); padding: 5px 8px 5px 10px; display: grid; grid-template-columns: 44px 1fr; gap: 8px; font-size: 13.5px; line-height: 1.45; }
+.feed button:hover { background: color-mix(in srgb, var(--ink) 6%, transparent); }
+.feed time { color: var(--ink-2); }
+.feed li.future button { opacity: .42; }
+.feed li[data-type="avoid"] button, .feed li[data-type="close"] button { border-left-color: var(--warn); }
+.feed li[data-type="arrive"] button { border-left-color: var(--good); }
+.feed li[data-type="crash"] button { border-left-color: var(--bad); }
+.feed li.now button { background: color-mix(in srgb, var(--accent) 12%, transparent); font-weight: 600; }
+.hint { font-size: 12.5px; color: var(--ink-2); margin: 0; }
+
+/* 整体成绩 */
+.bench { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px 28px; }
+.bench h3 { font-size: 14px; margin: 0 0 6px; font-weight: 600; }
+.bar-row { display: grid; grid-template-columns: 5.5em 1fr 3.6em; gap: 8px; align-items: center; font-size: 13px; color: var(--ink-2); margin-bottom: 4px; }
+.bar { height: 12px; background: color-mix(in srgb, var(--ink) 8%, transparent); border-radius: 3px; overflow: hidden; }
+.bar i { display: block; height: 100%; border-radius: 3px; background: var(--ink-2); }
+.bar-row.ai .bar i { background: var(--accent); }
+.bar-row b { color: var(--ink); text-align: right; }
+.notes { color: var(--ink-2); font-size: 14px; max-width: 46em; margin: 0; }
+.notes + .notes { margin-top: -10px; }
+
+@media (max-width: 860px) {
+  .stage { grid-template-columns: 1fr; }
+  .feed { max-height: 220px; }
+}
+@media (max-width: 480px) {
+  .versus { grid-template-columns: 1fr; }
+  .transport { grid-template-columns: auto 1fr; }
+  .clock { grid-column: 1 / -1; }
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="eyebrow">SHIPRL · 航行回放</div>
+    <h1>没人教过它们让路，这些船是自己学会的</h1>
+    <p class="lede">每艘船要从起点开到和自己同色的圆圈里，途中不能撞上岛屿，也不能撞上别的船。没有人替它们规划路线：什么时候转向、什么时候减速，都是 AI 在模拟海域里反复试错后自己摸索出来的。</p>
+  </header>
+
+  <section class="pickers" aria-label="选择场景和驾驶者">
+    <div class="tabs" id="sceneTabs"><span class="label">海域场景</span></div>
+    <div class="versus" id="versus"></div>
+  </section>
+
+  <section class="stage">
+    <div class="chart-box">
+      <div class="chart" id="chartBox" data-view="3d">
+        <canvas id="chart" aria-label="俯视海图：船、目的地和岛屿"></canvas>
+        <div id="view3d" aria-label="3D 实景：海面、岛屿、船和目的地光柱"></div>
+        <div class="overlay tl"><div class="seg" id="viewSeg"><button data-view="3d">3D 实景</button><button data-view="2d">平面海图</button></div></div>
+        <div class="overlay tr" id="camBtns"><button id="camReset">回到全景</button><button id="zoomIn" aria-label="拉近镜头">＋</button><button id="zoomOut" aria-label="拉远镜头">－</button></div>
+        <p class="caption" id="caption" aria-live="polite"></p>
+      </div>
+      <div class="transport">
+        <button class="play" id="play" aria-label="播放或暂停">❚❚</button>
+        <div class="scrub">
+          <div class="ticks" id="ticks"></div>
+          <input type="range" id="scrub" min="0" max="100" step="0.01" value="0" aria-label="时间轴">
+        </div>
+        <div class="clock"><b id="clockNow">00:00</b> / <span id="clockEnd">00:00</span></div>
+      </div>
+      <div class="speed" id="speed"><span>播放速度</span></div>
+      <ul class="legend" aria-label="图例">
+        <li><svg width="26" height="14" viewBox="0 0 26 14"><path d="M2 3h14l8 4-8 4H2z" fill="var(--s1)" stroke="var(--panel)"/></svg>船（尖头是船头）</li>
+        <li><svg width="18" height="18" viewBox="0 0 18 18"><circle cx="9" cy="9" r="7" fill="none" stroke="var(--s1)" stroke-width="2" stroke-dasharray="3 2"/></svg>同色的圆圈（3D 里还有一道光柱）是它的目的地</li>
+        <li><svg width="18" height="18" viewBox="0 0 18 18"><circle cx="9" cy="9" r="8" fill="var(--shallow)"/><circle cx="9" cy="9" r="5.5" fill="var(--land)" stroke="var(--land-edge)"/></svg>岛屿</li>
+        <li><svg width="18" height="18" viewBox="0 0 18 18"><circle cx="9" cy="9" r="7.5" fill="none" stroke="var(--ink-2)" stroke-width="1" opacity=".7"/></svg>船周围的圈是安全圈，两个圈碰到就是靠得太近</li>
+        <li><svg width="26" height="10" viewBox="0 0 26 10"><path d="M1 5h24" stroke="var(--warn)" stroke-width="2" stroke-dasharray="4 3"/></svg>正在互相留意的两艘船</li>
+      </ul>
+    </div>
+
+    <aside class="side">
+      <div class="card">
+        <h2>每艘船现在在做什么</h2>
+        <ul class="fleet" id="fleet"></ul>
+        <p class="hint">在 3D 实景里点一艘船，镜头会跟着它走；拖动画面可以转动视角。</p>
+      </div>
+      <div class="card">
+        <h2>实况解说</h2>
+        <ol class="feed" id="feed"></ol>
+        <p class="hint">点任意一条解说可以跳到那一刻。</p>
+      </div>
+    </aside>
+  </section>
+
+  <section class="card" id="benchCard">
+    <h2>不只看这几个例子：大量随机测试的成绩</h2>
+    <p class="notes" id="benchNote"></p>
+    <div class="bench" id="bench"></div>
+  </section>
+
+  <p class="notes">这是一个模拟器。船的转向有惯性、打舵有延迟，和真船一样不能急停急转。AI 每 5 秒决定一次舵角和航速，它能「看到」的只有自己的目的地方向、周围岛屿的距离，以及最近几艘船的位置和动向。安全到达会得到奖励，相撞或搁浅会受到惩罚。</p>
+  <p class="notes" id="trainNote"></p>
+</div>
+
+<script src="replay-data.js"></script>
+<script src="three.min.js"></script>
+<script src="scene3d.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
