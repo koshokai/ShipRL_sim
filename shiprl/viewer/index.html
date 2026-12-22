@@ -6,7 +6,7 @@
 <title>AI 学开船 航行回放</title>
 <meta name="claude:search" content="一个船舶自动避让模拟器的交互式回放页面。在俯视海图上播放几艘船各自驶向目的地的过程，有 3D 实景和平面海图两种视图，可以暂停、拖动时间轴、切换场景，并对比未训练的直航策略和强化学习训练后的 AI。还有一张失误率随训练量下降的学习曲线，可以点开回放 AI 在各个训练阶段是怎么开船的。旁边有每艘船的状态卡片和中文实况解说，下方有大量随机测试的整体到达率。海图风格，支持深色模式。又名 ShipRL 回放、多船避碰可视化。">
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Noto+Serif+SC:wght@600;900&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Serif+SC:wght@600;900&family=Noto+Serif+JP:wght@600;900&display=swap" rel="stylesheet">
 <style>
 /* 设计思路：一张航海图。左边是会动的海图，右边是「船长们在做什么」的解说；洋红色取自真实海图上的航标色。 */
 :root {
@@ -51,6 +51,11 @@
   --sky3d: #0a1422; --sea3d: #174268; --shallow3d: #24607f; --sand3d: #9a8c5f; --hill3d: #45784d; --tree3d: #2a5a35; --light3d: 0.85;
 }
 
+:root:lang(ja) {
+  --font-display: "Noto Serif JP", "Hiragino Mincho ProN", "Yu Mincho", serif;
+  --font-body: system-ui, -apple-system, "Hiragino Sans", "Yu Gothic", "Meiryo", "Noto Sans CJK JP", sans-serif;
+}
+:root:lang(en) { --font-display: Georgia, "Noto Serif SC", "Times New Roman", serif; }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 html, body { margin: 0; }
@@ -63,9 +68,12 @@ body {
 button { font: inherit; color: inherit; cursor: pointer; }
 button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-header { display: flex; flex-direction: column; gap: 8px; }
+header { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 8px 20px; }
+header .titles { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.lang { display: flex; gap: 6px; flex: none; }
+.lang .tab { padding: 3px 12px; font-size: 13px; }
 .eyebrow { font-size: 12px; letter-spacing: .18em; color: var(--accent); font-weight: 600; }
-h1 { font-family: var(--font-display); font-weight: 900; font-size: clamp(26px, 3.2vw, 38px); line-height: 1.15; margin: 0; text-wrap: balance; }
+h1 { font-family: var(--font-display); font-weight: 900; font-size: clamp(22px, 2.5vw, 32px); line-height: 1.15; margin: 0; text-wrap: balance; }
 .lede { max-width: 56em; margin: 0; color: var(--ink-2); font-size: 15px; }
 h2 { font-family: var(--font-display); font-weight: 600; font-size: 20px; margin: 0; }
 
@@ -90,8 +98,7 @@ h2 { font-family: var(--font-display); font-weight: 600; font-size: 20px; margin
 .pilot .num { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--ink); color: var(--bg); font-size: 12px; font-weight: 700; margin-right: 7px; font-variant-numeric: normal; vertical-align: 2px; }
 /* 训练阶段：紧凑的步骤条，不把画面挤到屏幕下面 */
 .versus.stages { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-.versus.stages::before { content: "训练阶段"; font-size: 13px; color: var(--ink-2); margin-right: 4px; flex: none; white-space: nowrap; }
-.versus.stages::after { content: "自动循环播放，点任意一个可以跳过去"; font-size: 12.5px; color: var(--ink-2); margin-left: 6px; }
+.versus.stages::before { content: attr(data-label); font-size: 13px; color: var(--ink-2); margin-right: 4px; flex: none; white-space: nowrap; }
 .versus.stages .pilot { display: flex; align-items: center; gap: 8px; padding: 4px 12px 4px 5px; border-radius: 999px; border-width: 1px; }
 .versus.stages .pilot .who { font-size: 13px; font-weight: 600; white-space: nowrap; }
 .versus.stages .pilot .num { margin-right: 5px; vertical-align: 0; }
@@ -100,29 +107,69 @@ h2 { font-family: var(--font-display); font-weight: 600; font-size: 20px; margin
 .versus.stages .pilot .score b { display: inline; font-family: var(--font-body); font-size: 13px; font-weight: 700; }
 
 /* 主体：海图 + 侧栏 */
-.stage { display: grid; grid-template-columns: minmax(0, 2.3fr) minmax(320px, 1fr); gap: 16px; align-items: start; }
+.stage { display: flex; flex-direction: column; gap: 14px; }
 .chart-box { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .chart { position: relative; width: 100%; aspect-ratio: 1; border-radius: 6px; overflow: hidden; border: 1px solid var(--land-edge); }
-.chart[data-view="2d"] { width: min(100%, 78vh); margin: 0 auto; }
+.chart[data-view="2d"] { width: min(100%, calc(100vh - 212px)); min-width: min(100%, 340px); margin: 0 auto; }
 .chart canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
-.chart[data-view="3d"] { aspect-ratio: 16 / 10; max-height: 78vh; min-height: 300px; }
+/* 主画面：整行通栏，尽量占满一屏 */
+.chart[data-view="3d"] { aspect-ratio: auto; height: clamp(340px, calc(100vh - 212px), 62vw); }
 .chart[data-view="3d"] #chart, .chart[data-view="2d"] #view3d, .chart[data-view="2d"] #camBtns { display: none; }
 #view3d { position: absolute; inset: 0; }
-.overlay { position: absolute; top: 10px; display: flex; gap: 6px; z-index: 2; }
-.overlay.tl { left: 10px; } .overlay.tr { right: 10px; }
+.overlay { position: absolute; top: 12px; display: flex; flex-wrap: wrap; gap: 6px; z-index: 2; }
+.overlay.tl { left: 12px; max-width: calc(100% - 24px); }
+.chart[data-view="3d"]:has(#hudSlot > .card) .overlay.tl { max-width: calc(100% - min(380px, 36%) - 40px); }
 .overlay button { border: 1px solid var(--line); background: color-mix(in srgb, var(--panel) 92%, transparent); border-radius: 999px; padding: 4px 12px; font-size: 13px; }
 .overlay button[aria-pressed="true"] { background: var(--ink); color: var(--bg); border-color: var(--ink); }
 .seg { display: flex; gap: 6px; }
 .caption {
-  position: absolute; left: 10px; right: 10px; bottom: 10px; margin: 0; padding: 7px 12px;
-  background: color-mix(in srgb, var(--panel) 92%, transparent); border-left: 4px solid var(--ink-2);
-  border-radius: 4px; font-size: 15px; font-weight: 600; min-height: 38px; display: flex; align-items: center;
+  position: absolute; left: 12px; bottom: 12px; margin: 0; padding: 8px 16px; max-width: calc(100% - 24px);
+  background: color-mix(in srgb, var(--panel) 88%, transparent); border-left: 5px solid var(--ink-2);
+  border-radius: 6px; font-size: clamp(15px, 1.5vw, 20px); font-weight: 600; min-height: 40px; display: flex; align-items: center;
+  backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
 }
+.caption:empty { display: none; }
+
+/* 浮在画面右上角的损失面板 */
+#hudSlot { position: absolute; top: 12px; right: 12px; width: min(380px, 36%); z-index: 3; }
+#hudSlot .card { background: color-mix(in srgb, var(--panel) 80%, transparent); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); box-shadow: 0 8px 28px rgb(0 0 0 / .2); padding: 12px 14px; gap: 6px; }
+#hudSlot .legend { font-size: 12px; gap: 4px 12px; }
+.chart[data-view="2d"] #hudSlot { display: none; }
+@media (max-width: 1150px) {      /* 画面不够宽时面板收小一点：去掉图例，数字小一号 */
+  #hudSlot { width: min(290px, 34%); }
+  #hudSlot .legend { display: none; }
+  #hudSlot .live-read .v.big { font-size: 34px; }
+  #hudSlot .live-read .v { font-size: 15px; }
+}
+
+/* 阶段开头 / 结尾打在画面中央的大字 */
+.flash {
+  position: absolute; left: 50%; top: 44%; transform: translate(-50%, -50%); z-index: 4; pointer-events: none; opacity: 0;
+  text-align: center; padding: 14px 34px; border-radius: 16px; white-space: nowrap;
+  background: color-mix(in srgb, #0b1520 78%, transparent); color: #fff; backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+  font-family: var(--font-display); font-weight: 900; font-size: clamp(22px, 3.4vw, 48px); line-height: 1.25;
+}
+.flash small { display: block; font-family: var(--font-body); font-weight: 600; font-size: .4em; opacity: .9; letter-spacing: .08em; }
+.flash[data-kind="good"] { background: color-mix(in srgb, #17794a 88%, transparent); }
+.flash[data-kind="bad"] { background: color-mix(in srgb, #a32424 86%, transparent); }
+.flash.show { animation: flash var(--dur, 1.5s) ease both; }
+@keyframes flash {
+  0% { opacity: 0; transform: translate(-50%, -50%) scale(.9); }
+  14% { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+  78% { opacity: 1; }
+  100% { opacity: 0; transform: translate(-50%, -50%) scale(1.02); }
+}
+@media (prefers-reduced-motion: reduce) { .flash.show { animation: none; } }
+
+/* 全屏：画面铺满整个窗口，损失面板和解说留在画面里 */
+.chart.theater { position: fixed; inset: 0; z-index: 100; width: 100vw !important; height: 100vh !important; max-height: none; margin: 0; border: 0; border-radius: 0; background: var(--sea); }
+.chart.theater #chart { inset: 0; margin: auto; width: min(100vw, 100vh); height: min(100vw, 100vh); }
+body:has(.chart.theater) { overflow: hidden; }
 .caption[data-type="avoid"], .caption[data-type="close"] { border-left-color: var(--warn); }
 .caption[data-type="arrive"] { border-left-color: var(--good); }
 .caption[data-type="crash"] { border-left-color: var(--bad); }
 
-.transport { display: grid; grid-template-columns: auto 1fr auto; gap: 12px; align-items: center; }
+.transport { display: grid; grid-template-columns: auto 1fr auto auto; gap: 14px; align-items: center; }
 .play { width: 44px; height: 44px; border-radius: 50%; border: 0; background: var(--accent); color: #fff; font-size: 16px; display: grid; place-items: center; }
 .scrub { position: relative; padding-top: 12px; min-width: 0; }
 .scrub input { width: 100%; margin: 0; accent-color: var(--accent); display: block; }
@@ -139,7 +186,7 @@ h2 { font-family: var(--font-display); font-weight: 600; font-size: 20px; margin
 .legend li { display: flex; align-items: center; gap: 6px; }
 .legend svg { flex: none; }
 
-.side { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.side { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; align-items: start; min-width: 0; }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
 /* 卡片右上角的最小化按钮 */
 .card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
@@ -182,11 +229,11 @@ h2 { font-family: var(--font-display); font-weight: 600; font-size: 20px; margin
 .notes { color: var(--ink-2); font-size: 14px; max-width: 46em; margin: 0; }
 
 /* 训练动画：右侧实时曲线 */
+.live h2 small { font-family: var(--font-body); font-size: 13px; font-weight: 400; color: var(--ink-2); margin-left: 8px; }
 .live-read { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; }
 .live-read .k { font-size: 13px; color: var(--ink-2); }
 .live-read .v { font-weight: 700; font-size: 17px; }
-.live-read .r { text-align: right; }
-.live-read .v.big { font-family: var(--font-display); font-weight: 900; font-size: 40px; line-height: 1.05; }
+.live-read .v.big { font-family: var(--font-display); font-weight: 900; font-size: clamp(40px, 4.4vw, 60px); line-height: 1; }
 .live .live-dot { fill: var(--accent); stroke: var(--panel); stroke-width: 2; }
 .live.done .v.big { color: var(--good); }
 
@@ -221,21 +268,25 @@ h2 { font-family: var(--font-display); font-weight: 600; font-size: 20px; margin
 .notes + .notes { margin-top: -10px; }
 
 @media (max-width: 860px) {
-  .stage { grid-template-columns: 1fr; }
-  /* 训练动画：小屏上收起图例和速度，让画面和曲线尽量同屏 */
-  .stage.learning .chart-box .legend, .stage.learning .speed { display: none; }
-  .stage.learning .chart[data-view="3d"] { aspect-ratio: 4 / 3; }
+  .side { grid-template-columns: 1fr; }
   .feed { max-height: 220px; }
 }
 @media (max-width: 620px) {
   /* 小屏：场景和训练阶段各占一行，横向滑动 */
   .tabs, .versus.stages { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin-inline: -20px; padding-inline: 20px; }
   .tabs > *, .versus.stages > * { flex: none; }
-  .versus.stages::after { display: none; }
   .wrap { padding-inline: 20px; gap: 14px; }
   .lede { font-size: 14px; }
-  .overlay.tr { top: 46px; left: 10px; right: auto; }
-  .chart[data-view="3d"] { aspect-ratio: 1; }
+  .chart[data-view="3d"] { height: min(92vw, 62vh); min-height: 300px; }
+  .transport { grid-template-columns: auto 1fr auto; }
+  .speed { grid-column: 1 / -1; }
+  .chart-box { padding: 8px; }
+  /* 小屏：画面上的按钮和解说缩小，少挡一点画面 */
+  .overlay { top: 8px; gap: 4px; } .overlay.tl { left: 8px; max-width: calc(100% - 16px); }
+  .overlay button { font-size: 11.5px; padding: 3px 9px; }
+  #zoomIn, #zoomOut { display: none; }
+  .caption { left: 8px; bottom: 8px; max-width: calc(100% - 16px); padding: 5px 10px; font-size: 13px; min-height: 0; border-left-width: 4px; }
+  .flash { padding: 10px 20px; white-space: normal; width: max-content; max-width: 86%; }
 }
 @media (max-width: 480px) {
   .versus, .versus.stages { grid-template-columns: 1fr; }
@@ -247,13 +298,15 @@ h2 { font-family: var(--font-display); font-weight: 600; font-size: 20px; margin
 <body>
 <div class="wrap">
   <header>
-    <div class="eyebrow">SHIPRL · 航行回放</div>
-    <h1>没人教过它们让路，这些船是自己学会的</h1>
-    <p class="lede">每艘船要从起点开到和自己同色的圆圈里，途中不能撞上岛屿，也不能撞上别的船。没有人替它们规划路线：什么时候转向、什么时候减速，都是 AI 在模拟海域里反复试错后自己摸索出来的。</p>
+    <div class="titles">
+      <div class="eyebrow" data-i18n="eyebrow">SHIPRL · 强化学习训练回放</div>
+      <h1 data-i18n="title">没人教过它们让路，这些船是自己学会的</h1>
+    </div>
+    <div class="lang" id="langSeg" role="group" aria-label="语言 / 言語 / Language"></div>
   </header>
 
   <section class="pickers" aria-label="选择场景和驾驶者">
-    <div class="tabs" id="sceneTabs"><span class="label">海域场景</span></div>
+    <div class="tabs" id="sceneTabs"><span class="label" data-i18n="scene">场景</span></div>
     <div class="versus" id="versus"></div>
   </section>
 
@@ -262,76 +315,87 @@ h2 { font-family: var(--font-display); font-weight: 600; font-size: 20px; margin
       <div class="chart" id="chartBox" data-view="3d">
         <canvas id="chart" aria-label="俯视海图：船、目的地和岛屿"></canvas>
         <div id="view3d" aria-label="3D 实景：海面、岛屿、船和目的地光柱"></div>
-        <div class="overlay tl"><div class="seg" id="viewSeg"><button data-view="3d">3D 实景</button><button data-view="2d">平面海图</button></div></div>
-        <div class="overlay tr" id="camBtns"><button id="camAuto" aria-pressed="true">自动镜头</button><button id="camReset">回到全景</button><button id="zoomIn" aria-label="拉近镜头">＋</button><button id="zoomOut" aria-label="拉远镜头">－</button></div>
+        <div class="overlay tl">
+          <div class="seg" id="viewSeg"><button data-view="3d" data-i18n="view3d">3D 实景</button><button data-view="2d" data-i18n="view2d">平面海图</button></div>
+          <div class="seg" id="camBtns"><button id="camAuto" aria-pressed="true" data-i18n="camAuto">自动镜头</button><button id="camReset">回到全景</button><button id="zoomIn" data-i18n-label="zoomIn">＋</button><button id="zoomOut" data-i18n-label="zoomOut">－</button></div>
+          <button id="fullBtn" aria-pressed="false">全屏</button>
+        </div>
+        <div id="hudSlot"></div>
+        <div class="flash" id="flash" aria-hidden="true"></div>
         <p class="caption" id="caption" aria-live="polite"></p>
       </div>
       <div class="transport">
-        <button class="play" id="play" aria-label="播放或暂停">❚❚</button>
+        <button class="play" id="play" data-i18n-label="play">❚❚</button>
         <div class="scrub">
           <div class="ticks" id="ticks"></div>
-          <input type="range" id="scrub" min="0" max="100" step="0.01" value="0" aria-label="时间轴">
+          <input type="range" id="scrub" min="0" max="100" step="0.01" value="0" data-i18n-label="timeline">
         </div>
         <div class="clock"><b id="clockNow">00:00</b> / <span id="clockEnd">00:00</span></div>
+        <div class="speed" id="speed"><span data-i18n="speed">速度</span></div>
       </div>
-      <div class="speed" id="speed"><span>播放速度</span></div>
-      <ul class="legend" aria-label="图例">
-        <li><svg width="26" height="14" viewBox="0 0 26 14"><path d="M2 3h14l8 4-8 4H2z" fill="var(--s1)" stroke="var(--panel)"/></svg>船（尖头是船头）</li>
-        <li><svg width="18" height="18" viewBox="0 0 18 18"><circle cx="9" cy="9" r="7" fill="none" stroke="var(--s1)" stroke-width="2" stroke-dasharray="3 2"/></svg>同色的圆圈（3D 里还有一道光柱）是它的目的地</li>
-        <li><svg width="18" height="18" viewBox="0 0 18 18"><circle cx="9" cy="9" r="8" fill="var(--shallow)"/><circle cx="9" cy="9" r="5.5" fill="var(--land)" stroke="var(--land-edge)"/></svg>岛屿</li>
-        <li><svg width="18" height="18" viewBox="0 0 18 18"><circle cx="9" cy="9" r="7.5" fill="none" stroke="var(--ink-2)" stroke-width="1" opacity=".7"/></svg>船周围的圈是安全圈，两个圈碰到就是靠得太近</li>
-        <li><svg width="26" height="10" viewBox="0 0 26 10"><path d="M1 5h24" stroke="var(--warn)" stroke-width="2" stroke-dasharray="4 3"/></svg>正在互相留意的两艘船</li>
-      </ul>
     </div>
-
-    <aside class="side">
+    <div id="liveSlot">
       <div class="card live" id="liveCard" data-fold="live" hidden>
-        <h2>越练，出事的船越少</h2>
+        <h2><span data-i18n="loss">损失</span><small data-i18n="lossSub">出事的船占比</small></h2>
         <div class="live-read">
-          <div><div class="k" id="liveStage"></div><div class="v" id="liveSteps"></div></div>
-          <div class="r"><div class="k">出事的船占</div><div class="v big" id="liveFail" aria-live="off"></div></div>
+          <div><div class="k" id="liveStage"></div><div class="v" id="liveSteps"></div><div class="k" id="liveArr"></div></div>
+          <div class="v big" id="liveFail" aria-live="off"></div>
         </div>
         <div class="learn-chart" id="liveChart"></div>
         <ul class="legend" id="liveLegend" aria-label="图例"></ul>
-        <p class="hint" id="liveHint"></p>
       </div>
-      <div class="card" data-fold="fleet">
-        <h2>每艘船现在在做什么</h2>
+    </div>
+
+    <aside class="side">
+      <div class="card" data-fold="fleet" data-folded>
+        <h2 data-i18n="fleetTitle">每艘船现在在做什么</h2>
         <ul class="fleet" id="fleet"></ul>
-        <p class="hint">「自动镜头」会跟着解说带你去看正在发生的事。点一艘船可以让镜头只跟着它；拖动画面转动视角，滚轮缩放。</p>
+        <p class="hint" data-i18n="fleetHint"></p>
       </div>
-      <div class="card" data-fold="feed">
-        <h2>实况解说</h2>
+      <div class="card" data-fold="feed" data-folded>
+        <h2 data-i18n="feedTitle">实况解说</h2>
         <ol class="feed" id="feed"></ol>
-        <p class="hint">点任意一条解说可以跳到那一刻。</p>
+        <p class="hint" data-i18n="feedHint"></p>
       </div>
     </aside>
   </section>
 
-  <section class="card" id="learnCard" data-fold="learn" hidden>
-    <h2>失误是怎么一点点降下来的</h2>
+  <section class="card" id="learnCard" data-fold="learn" data-folded hidden>
+    <h2 data-i18n="learnTitle">完整的损失曲线和数据</h2>
     <p class="notes" id="learnNote"></p>
     <div class="tiles" id="learnTiles"></div>
     <div class="learn-head">
       <ul class="legend" id="learnLegend" aria-label="图例"></ul>
-      <button class="tab" id="learnZoom" aria-pressed="false">放大看 10% 以下</button>
+      <button class="tab" id="learnZoom" aria-pressed="false" data-i18n="zoomBtn">放大看 10% 以下</button>
     </div>
     <div class="learn-chart" id="learnChart"></div>
     <p class="hint" id="learnHint"></p>
-    <details class="learn-table"><summary>查看数据表</summary><div id="learnTable"></div></details>
+    <details class="learn-table"><summary data-i18n="tableSummary">查看数据表</summary><div id="learnTable"></div></details>
   </section>
 
-  <section class="card" id="benchCard" data-fold="bench">
-    <h2>不只看这几个例子：大量随机测试的成绩</h2>
+  <section class="card" id="benchCard" data-fold="bench" data-folded>
+    <h2 data-i18n="benchTitle">大量随机测试的成绩</h2>
     <p class="notes" id="benchNote"></p>
     <div class="bench" id="bench"></div>
   </section>
 
-  <p class="notes">这是一个模拟器。船的转向有惯性、打舵有延迟，和真船一样不能急停急转。AI 每 5 秒决定一次舵角和航速，它能「看到」的只有自己的目的地方向、周围岛屿的距离，以及最近几艘船的位置和动向。安全到达会得到奖励，相撞或搁浅会受到惩罚。</p>
-  <p class="notes" id="trainNote"></p>
+  <section class="card" data-fold="about" data-folded>
+    <h2 data-i18n="aboutTitle">说明和图例</h2>
+    <p class="notes" data-i18n="about1"></p>
+    <ul class="legend" aria-label="图例">
+      <li><svg width="26" height="14" viewBox="0 0 26 14"><path d="M2 3h14l8 4-8 4H2z" fill="var(--s1)" stroke="var(--panel)"/></svg><span data-i18n="legShip"></span></li>
+      <li><svg width="18" height="18" viewBox="0 0 18 18"><circle cx="9" cy="9" r="7" fill="none" stroke="var(--s1)" stroke-width="2" stroke-dasharray="3 2"/></svg><span data-i18n="legGoal"></span></li>
+      <li><svg width="18" height="18" viewBox="0 0 18 18"><circle cx="9" cy="9" r="8" fill="var(--shallow)"/><circle cx="9" cy="9" r="5.5" fill="var(--land)" stroke="var(--land-edge)"/></svg><span data-i18n="legIsland"></span></li>
+      <li><svg width="18" height="18" viewBox="0 0 18 18"><circle cx="9" cy="9" r="7.5" fill="none" stroke="var(--ink-2)" stroke-width="1" opacity=".7"/></svg><span data-i18n="legRing"></span></li>
+    </ul>
+    <p class="notes" data-i18n="about2"></p>
+    <p class="notes" data-i18n="about3"></p>
+    <p class="notes" id="trainNote"></p>
+  </section>
 </div>
 
 <script src="replay-data.js"></script>
+<script src="i18n.js"></script>
 <script src="three.min.js"></script>
 <script src="scene3d.js"></script>
 <script src="app.js"></script>

@@ -371,11 +371,26 @@
       cross.renderOrder = 7; cross.visible = false;
       const sr = (D.safeDist / 2) * S, ringMat = flat("#ffffff", 0.35);
       const ring = new THREE.Mesh(new THREE.RingGeometry(sr - 0.07, sr, 64), ringMat); ring.rotation.x = -Math.PI / 2;
-      // 走过的航迹（身份色细带）
-      const maxPts = cur.maxFrames + 2, pos = new Float32Array(maxPts * 6), idx = [];
-      for (let k = 0; k < maxPts - 1; k++) idx.push(2 * k, 2 * k + 1, 2 * k + 2, 2 * k + 1, 2 * k + 3, 2 * k + 2);
-      const tg = new THREE.BufferGeometry(); tg.setAttribute("position", new THREE.BufferAttribute(pos, 3)); tg.setIndex(idx);
-      const trailMat = flat(color, 0.7), trail = new THREE.Mesh(tg, trailMat); trail.frustumCulled = false;
+      // 航迹：只画最近走过的一段，越往后越细越淡（整条航线都画出来的话，船一多就成了一团乱线）
+      const NT = 40, pos = new Float32Array(NT * 6), tage = new Float32Array(NT * 2), idx = [];
+      for (let k = 0; k < NT; k++) tage[2 * k] = tage[2 * k + 1] = k / (NT - 1);
+      for (let k = 0; k < NT - 1; k++) idx.push(2 * k, 2 * k + 1, 2 * k + 2, 2 * k + 1, 2 * k + 3, 2 * k + 2);
+      const tg = new THREE.BufferGeometry(); tg.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+      tg.setAttribute("aAge", new THREE.BufferAttribute(tage, 1)); tg.setIndex(idx);
+      const trailMat = new THREE.ShaderMaterial({
+        uniforms: { uColor: { value: lin(color) }, uOpacity: { value: 0.9 } }, transparent: true, depthWrite: false, side: THREE.DoubleSide, toneMapped: false,
+        vertexShader: `attribute float aAge; varying float vAge;
+          void main(){ vAge = aAge; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+        fragmentShader: `uniform vec3 uColor; uniform float uOpacity; varying float vAge;
+          void main(){
+            gl_FragColor = vec4(uColor, uOpacity * pow(1.0 - vAge, 1.5));
+            #include <encodings_fragment>
+          }`,
+      });
+      const trail = new THREE.Mesh(tg, trailMat); trail.frustumCulled = false;
+      // 到达 / 出事时的扩散光环
+      const fxMat = flat(color, 0), fx = new THREE.Mesh(new THREE.RingGeometry(0.8, 1, 56), fxMat); fx.rotation.x = -Math.PI / 2; fx.visible = false;
+      const fx2 = new THREE.Mesh(new THREE.RingGeometry(0.9, 1, 56), fxMat); fx2.rotation.x = -Math.PI / 2; fx2.visible = false;
       // 尾浪（白色泡沫带，越往后越宽越淡）
       const NW = 34, wpos = new Float32Array(NW * 6), wage = new Float32Array(NW * 2), wside = new Float32Array(NW * 2), widx = [];
       for (let k = 0; k < NW; k++) { wage[2 * k] = wage[2 * k + 1] = k / (NW - 1); wside[2 * k] = -1; wside[2 * k + 1] = 1; }
@@ -398,8 +413,8 @@
           }`,
       }));
       wake.frustumCulled = false;
-      dyn.add(g, label, cross, ring, trail, wake);
-      ships.push({ g, label, cross, ring, ringMat, trail, trailMat, pos, maxPts, wake, wpos, NW });
+      dyn.add(g, label, cross, ring, trail, wake, fx, fx2);
+      ships.push({ g, label, cross, ring, ringMat, trail, trailMat, pos, NT, wake, wpos, NW, fx, fx2, fxMat, color: lin(color), fxT0: -1e9, fxKind: 0 });
     }
 
     function addGoal(i, gx, gy, color) {
@@ -412,7 +427,7 @@
       const num = badgeTexture(String(i + 1), col("--panel"), col("--ink"), color), done = badgeTexture("✓", color, "#ffffff", "#ffffff");
       const label = new THREE.Sprite(new THREE.SpriteMaterial({ map: num, depthTest: false, toneMapped: false })); label.renderOrder = 5;
       g.add(ring, disc, pillar, label); dyn.add(g);
-      goals.push({ discMat, pillarMat, label, num, done, state: -1, base: env.night ? 0.75 : 0.42 });
+      goals.push({ discMat, pillarMat, label, num, done, state: -1, base: env.night ? 0.75 : 0.42, pos: g.position, r: gr });
     }
 
     function buildBorder() {
@@ -461,13 +476,8 @@
       for (let i = 0; i < M; i++) {
         const [sx, sy] = sc.start[i], [gx, gy] = sc.goal[i], color = shipCol(i);
         addGoal(i, gx, gy, color); addShip(i, color);
-        if (M <= 12) {                               // 计划中的直线航线（船多时省略，避免杂乱）
-          const a = P(sx, sy, 0.12), b = P(gx, gy, 0.12);
-          const line = new THREE.Mesh(new THREE.PlaneGeometry(1, 0.06), flat(color, 0.28));
-          line.rotation.order = "YXZ"; line.rotation.x = -Math.PI / 2; line.rotation.y = Math.atan2(-(b.z - a.z), b.x - a.x);
-          line.scale.x = a.distanceTo(b); line.position.copy(a).add(b).multiplyScalar(0.5); dyn.add(line);
-        }
       }
+      evFr = null;
       for (let k = 0; k < 40; k++) {
         const m = new THREE.Mesh(new THREE.PlaneGeometry(1, 0.13), flat("#ffffff", 0.9));
         m.rotation.order = "YXZ"; m.rotation.x = -Math.PI / 2; m.visible = false; dyn.add(m); links.push(m);
@@ -494,18 +504,23 @@
     // ---------- 镜头 ----------
     const cam = { target: new THREE.Vector3(), radius: 86, az: 0, pol: 0.74 };
     const want = { target: new THREE.Vector3(), radius: 86, az: 0, pol: 0.74 };
-    let followOffset = 0, wasFollow = -1, lastT = 0;
+    let followOffset = 0, wasFollow = -1, lastT = 0, lastUser = -1e9, swayT = 0, sway = 0, fitted = true;
+    let evFr = null, evK = [], prevK = 0;
+    // 全景镜头的距离：按画面宽高比取刚好能装下整片海域的值（画面越宽可以靠得越近）
+    let shift = 0;       // 画面右侧被浮动面板占去一块时，把整个场景向左平移这个比例（占画面宽度）
+    const overviewRadius = () => W * Math.min(2.1, Math.max(1.16, 0.36 + 1.62 / ((camera.aspect || 1.6) * (1 - 2 * shift))));
     function resetCamera(snap) {
-      want.target.set(0, 0, W * 0.05); want.radius = W * 1.43; want.az = 0; want.pol = 0.74; followOffset = 0;
+      want.target.set(0, 0, W * 0.05); want.radius = overviewRadius(); want.az = 0; want.pol = 0.74; followOffset = 0; fitted = true; swayT = 0;
       if (snap === true) { cam.target.copy(want.target); cam.radius = want.radius; cam.az = want.az; cam.pol = want.pol; wasFollow = -1; }
     }
-    function zoom(f) { want.radius = Math.max(9, Math.min(W * 3.2, want.radius * f)); }
+    function zoom(f) { want.radius = Math.max(9, Math.min(W * 3.2, want.radius * f)); fitted = false; lastUser = performance.now() / 1000; }
     const el = renderer.domElement; el.style.touchAction = "pan-y"; el.style.cursor = "grab";
     let drag = null;
-    el.addEventListener("pointerdown", (e) => { drag = { x: e.clientX, y: e.clientY }; el.setPointerCapture(e.pointerId); el.style.cursor = "grabbing"; });
+    el.addEventListener("pointerdown", (e) => { drag = { x: e.clientX, y: e.clientY }; el.setPointerCapture(e.pointerId); el.style.cursor = "grabbing"; lastUser = performance.now() / 1000; });
     el.addEventListener("pointermove", (e) => {
       if (!drag) return;
       const dx = e.clientX - drag.x, dy = e.clientY - drag.y; drag.x = e.clientX; drag.y = e.clientY;
+      lastUser = performance.now() / 1000;
       if (wasFollow >= 0) followOffset -= dx * 0.007; else want.az -= dx * 0.007;
       want.pol = Math.max(0.12, Math.min(1.46, want.pol - dy * 0.005));
     });
@@ -516,7 +531,10 @@
     function resize() {
       const w = host.clientWidth, h = host.clientHeight;
       if (!w || !h) return;
-      renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix();
+      renderer.setSize(w, h, false); camera.aspect = w / h;
+      if (shift) camera.setViewOffset(w, h, shift * w, 0, w, h); else camera.clearViewOffset();
+      camera.updateProjectionMatrix();
+      if (fitted && wasFollow < 0) want.radius = overviewRadius();   // 画面形状变了（比如进入全屏），全景重新取景
     }
 
     /* view: { ships: [{x, y, psi, status, partner}], frames, a, k, F, focus, follow, pair, time, still } */
@@ -525,6 +543,17 @@
       const M = ships.length, st = view.ships, t = view.still ? 0 : view.time, fr = view.frames, F = view.F;
       skyU.uTime.value = t;
       const far = Math.max(1, Math.min(cam.radius / 42, 3));   // 镜头拉远时把船、号码牌和线条放大，保证看得清
+      // 每艘船结束航行（到达或出事）的帧，用来触发光环特效
+      if (evFr !== fr) {
+        evFr = fr; prevK = view.k; evK = [];
+        for (let i = 0; i < M; i++) {
+          let k = 0;
+          while (k < fr.length && fr[k][i * F + 4] === ACTIVE) k++;
+          evK.push(k < fr.length ? k : Infinity);
+          ships[i].fxT0 = -1e9;
+        }
+      }
+      const playingForward = view.k > prevK && view.k - prevK < 12;
 
       let nearest = null, nLink = 0;
       const tooClose = new Array(M).fill(false);
@@ -532,7 +561,8 @@
         if (st[i].status !== ACTIVE || st[j].status !== ACTIVE) continue;
         const d = Math.hypot(st[i].x - st[j].x, st[i].y - st[j].y), close = d < D.safeDist;
         if (close) tooClose[i] = tooClose[j] = true;
-        if (!(close || st[i].partner === j || st[j].partner === i) || nLink >= links.length) continue;
+        const watched = (st[i].partner === j || st[j].partner === i) && [view.follow, view.pair, view.focus].some((q) => q === i || q === j);
+        if (!(close || watched) || nLink >= links.length) continue;
         const ax = PX(st[i].x), az = PZ(st[i].y), bx = PX(st[j].x), bz = PZ(st[j].y), m = links[nLink++];
         m.visible = true; m.material.color.copy(lin(col(close ? "--bad" : "--warn")));
         m.scale.set(Math.hypot(bx - ax, bz - az), far, 1); m.rotation.y = Math.atan2(-(bz - az), bx - ax);
@@ -542,7 +572,7 @@
       for (let k = nLink; k < links.length; k++) links[k].visible = false;
       distSprite.visible = !!nearest;
       if (nearest) {
-        setDistLabel("相距 " + (nearest.d >= 1000 ? (nearest.d / 1000).toFixed(1) + " 公里" : Math.round(nearest.d / 10) * 10 + " 米"),
+        setDistLabel(view.distText ? view.distText(nearest.d) : Math.round(nearest.d / 10) * 10 + " m",
           col(nearest.close ? "--bad" : "--warn"));
         distSprite.position.set(nearest.x, 1.2 + 0.5 * far, nearest.z); distSprite.scale.set(4.4 * far, 1.1 * far, 1);
       }
@@ -550,8 +580,9 @@
 
       for (let i = 0; i < M; i++) {
         const s = st[i], o = ships[i], x = PX(s.x), z = PZ(s.y), dim = view.focus >= 0 && view.focus !== i;
-        const active = s.status === ACTIVE, arrived = s.status === SUCCESS, sc = 0.75 + 0.45 * far;
-        o.g.visible = !arrived; o.label.visible = active; o.cross.visible = !active && !arrived; o.ring.visible = active; o.wake.visible = active;
+        const active = s.status === ACTIVE, arrived = s.status === SUCCESS, sc = 0.8 + 0.5 * far;
+        o.g.visible = !arrived; o.label.visible = active; o.cross.visible = !active && !arrived; o.wake.visible = active;
+        o.ring.visible = active && (tooClose[i] || s.partner >= 0);     // 安全圈只在需要留意别的船时出现
         // 船随波起伏；出事的船倾斜下沉
         const w = swell(x, z, t), cs = Math.cos(s.psi), sn = Math.sin(s.psi);
         o.g.scale.setScalar(sc);
@@ -563,21 +594,33 @@
         o.label.position.set(x, 1.5 * sc + 0.8 * far, z); o.cross.position.set(x, 1.2 * sc + 0.9 * far, z);
         o.label.material.opacity = dim ? 0.3 : 1;
         o.ring.position.set(x, 0.16, z);
-        o.ringMat.color.copy(lin(tooClose[i] ? col("--bad") : "#ffffff")); o.ringMat.opacity = tooClose[i] ? 0.95 : 0.32;
-        o.trailMat.opacity = dim ? 0.15 : 0.7;
+        o.ringMat.color.copy(lin(tooClose[i] ? col("--bad") : "#ffffff")); o.ringMat.opacity = tooClose[i] ? 0.95 : 0.3;
+        o.trailMat.uniforms.uOpacity.value = dim ? 0.2 : 0.9;
 
-        // 航迹带：帧 0..a 的位置 + 当前插值位置
-        const nPts = Math.min(view.a + 2, o.maxPts), tw = (view.focus === i ? 0.16 : 0.09) * far, tp = o.pos;
-        const px = (k) => (k < nPts - 1 ? PX(fr[k][i * F]) : x), pz = (k) => (k < nPts - 1 ? PZ(fr[k][i * F + 1]) : z);
-        for (let k = 0; k < nPts; k++) {
-          const k0 = Math.max(k - 1, 0), k1 = Math.min(k + 1, nPts - 1);
-          let dx = px(k1) - px(k0), dz = pz(k1) - pz(k0); const len = Math.hypot(dx, dz) || 1; dx /= len; dz /= len;
-          const cx = px(k), cz = pz(k);
+        // 航迹彗尾：第 0 个点是船现在的位置，往后依次取之前各帧的位置
+        const NT = o.NT, tw0 = (view.focus === i ? 0.3 : 0.2) * far, tp = o.pos;
+        const tpx = (k) => (k === 0 ? x : PX(fr[Math.max(view.a - (k - 1), 0)][i * F]));
+        const tpz = (k) => (k === 0 ? z : PZ(fr[Math.max(view.a - (k - 1), 0)][i * F + 1]));
+        for (let k = 0; k < NT; k++) {
+          const k0 = Math.max(k - 1, 0), k1 = Math.min(k + 1, NT - 1);
+          let dx = tpx(k1) - tpx(k0), dz = tpz(k1) - tpz(k0); const len = Math.hypot(dx, dz) || 1; dx /= len; dz /= len;
+          const cx = tpx(k), cz = tpz(k), tw = tw0 * (1 - 0.75 * k / (NT - 1));
           tp[k * 6] = cx - dz * tw; tp[k * 6 + 1] = 0.13; tp[k * 6 + 2] = cz + dx * tw;
           tp[k * 6 + 3] = cx + dz * tw; tp[k * 6 + 4] = 0.13; tp[k * 6 + 5] = cz - dx * tw;
         }
         o.trail.geometry.attributes.position.needsUpdate = true;
-        o.trail.geometry.setDrawRange(0, Math.max(nPts - 1, 0) * 6);
+
+        // 到达 / 出事的瞬间：一圈扩散的光环（按现实时间播放，快放时也看得清）
+        if (playingForward && prevK < evK[i] && view.k >= evK[i]) { o.fxT0 = view.time; o.fxKind = arrived ? 1 : 2; }
+        const fu = (view.time - o.fxT0) / (o.fxKind === 1 ? 1.5 : 1.1);
+        if (fu >= 0 && fu < 1 && !active) {
+          const base = o.fxKind === 1 ? goals[i].r : 1.1 * sc, ease = 1 - Math.pow(1 - fu, 2.2);
+          o.fxMat.color.copy(o.fxKind === 1 ? o.color : lin(col("--bad"))); o.fxMat.opacity = 0.95 * Math.pow(1 - fu, 1.4);
+          if (o.fxKind === 1) o.fx.position.set(goals[i].pos.x, 0.2, goals[i].pos.z); else o.fx.position.set(x, 0.2, z);
+          o.fx2.position.copy(o.fx.position);
+          o.fx.scale.setScalar(base * (1 + 4.5 * ease)); o.fx2.scale.setScalar(base * (1 + 2.2 * ease));
+          o.fx.visible = o.fx2.visible = true;
+        } else o.fx.visible = o.fx2.visible = false;
 
         // 尾浪：从船尾向后取最近的若干个航迹点
         if (active) {
@@ -606,8 +649,10 @@
         const goal = goals[i], gs = arrived ? 1 : 0;
         if (goal.state !== gs) {
           goal.state = gs; goal.label.material.map = arrived ? goal.done : goal.num; goal.label.material.needsUpdate = true;
-          goal.discMat.opacity = arrived ? 0.8 : 0.2; goal.pillarMat.uniforms.uStr.value = goal.base * (arrived ? 0.3 : 1);
+          goal.discMat.opacity = arrived ? 0.8 : 0.2;
         }
+        // 到达的瞬间光柱闪亮一下，然后暗下来
+        goal.pillarMat.uniforms.uStr.value = goal.base * (arrived ? 0.3 + (fu >= 0 && fu < 1 && o.fxKind === 1 ? 3.2 * Math.pow(1 - fu, 2) : 0) : 1);
         goal.label.scale.setScalar(1.2 * far); goal.label.position.y = 1.6 + 1.1 * far;
         goal.label.material.opacity = dim ? 0.3 : 1;
       }
@@ -625,10 +670,15 @@
         want.az = Math.atan2(-Math.cos(s.psi), Math.sin(s.psi)) + followOffset;
       } else if (wasFollow >= 0) resetCamera();
       wasFollow = view.follow;
+      prevK = view.k;
+      // 全景时镜头缓慢左右摆动，画面更有纵深；使用者拖动或缩放后暂停几秒
+      if (view.orbit && !view.still && view.follow < 0 && !drag && view.time - lastUser > 5) swayT += dt;
+      const swayTo = view.orbit && view.follow < 0 ? 0.22 * Math.sin(swayT * 0.16) : 0;
+      sway += (swayTo - sway) * Math.min(dt * 2, 1);
       const kk = view.still ? 1 : 1 - Math.exp(-dt * 3.2);
       cam.target.lerp(want.target, kk);
       cam.radius += (want.radius - cam.radius) * kk; cam.pol += (want.pol - cam.pol) * kk;
-      let da = want.az - cam.az; da = Math.atan2(Math.sin(da), Math.cos(da)); cam.az += da * kk;
+      let da = want.az + sway - cam.az; da = Math.atan2(Math.sin(da), Math.cos(da)); cam.az += da * kk;
       camera.position.set(
         cam.target.x + cam.radius * Math.sin(cam.pol) * Math.sin(cam.az),
         Math.max(cam.target.y + cam.radius * Math.cos(cam.pol), 0.6),
@@ -638,7 +688,8 @@
       renderer.render(scene, camera);
     }
 
-    return { load, render, resize, resetCamera: () => resetCamera(), zoom, reload: () => cur && load(cur.sc, cur.maxFrames) };
+    function setShift(f) { if (f !== shift) { shift = f; resize(); } }
+    return { load, render, resize, setShift, resetCamera: () => resetCamera(), zoom, reload: () => cur && load(cur.sc, cur.maxFrames) };
   }
 
   window.ShipScene3D = { create };

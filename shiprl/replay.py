@@ -45,52 +45,56 @@ def _island_ahead(pos, psi, scene) -> float:
 def narrate(scene, frames, cfg: EnvConfig) -> list[dict]:
     """把一个回合翻译成按时间排序的中文解说事件。
 
-    每个事件：{"k": 帧序号, "type": info|avoid|close|arrive|crash, "ships": [编号...], "text": 文本}
+    每个事件：{"k": 帧序号, "type": info|avoid|close|arrive|crash, "ships": [编号...], "text": 中文文本,
+               "code": 事件代码, "args": 参数}
+    code 和 args 供网页按所选语言（中 / 日 / 英）重新生成文字；船用从 0 起的编号表示，转向用 "L" / "R"。
     """
     M = len(frames[0]["status"])
     name = lambda i: f"{i + 1}号船"
     events, last_said = [], {}
 
-    def emit(k, kind, ships, text, key=None, cooldown=0.0):
+    def emit(k, kind, ships, text, code, args, key=None, cooldown=0.0):
         t = frames[k]["t"]
         if key is not None:
             if t - last_said.get(key, -1e9) < cooldown:
                 return
             last_said[key] = t
-        events.append({"k": k, "type": kind, "ships": [int(s) for s in ships], "text": text})
+        events.append({"k": k, "type": kind, "ships": [int(s) for s in ships], "text": text,
+                       "code": code, "args": [a if isinstance(a, str) else int(a) for a in args]})
 
-    emit(0, "info", [], f"{M} 艘船同时出发，各自驶向自己的目的地")
+    emit(0, "info", [], f"{M} 艘船同时出发，各自驶向自己的目的地", "start", [M])
     for k in range(1, len(frames)):
         f, prev = frames[k], frames[k - 1]
         for i in range(M):
             st = f["status"][i]
             if st != prev["status"][i]:
                 if st == SUCCESS:
-                    emit(k, "arrive", [i], f"{name(i)}安全到达目的地")
+                    emit(k, "arrive", [i], f"{name(i)}安全到达目的地", "arrive", [i])
                 elif st == COLLISION:
                     others = [j for j in range(M) if j != i and f["status"][j] == COLLISION
                               and prev["status"][j] == ACTIVE]
                     if others:
                         j = min(others, key=lambda j: np.linalg.norm(f["pos"][j] - f["pos"][i]))
                         if i < j:
-                            emit(k, "crash", [i, j], f"{name(i)}和{name(j)}相撞")
+                            emit(k, "crash", [i, j], f"{name(i)}和{name(j)}相撞", "crash", [i, j])
                 elif st == GROUNDING:
                     outside = ((f["pos"][i] < 0) | (f["pos"][i] > cfg.world_size)).any()
-                    emit(k, "crash", [i], f"{name(i)}" + ("驶出了海域边界" if outside else "撞上了岛屿"))
+                    emit(k, "crash", [i], f"{name(i)}" + ("驶出了海域边界" if outside else "撞上了岛屿"),
+                         "out" if outside else "island", [i])
                 elif st == TIMEOUT:
-                    emit(k, "crash", [i], f"{name(i)}没能在规定时间内到达")
+                    emit(k, "crash", [i], f"{name(i)}没能在规定时间内到达", "timeout", [i])
                 continue
             if st != ACTIVE:
                 continue
             turning = abs(f["r"][i]) > 0.4 * cfg.r_max
-            side = "右" if f["r"][i] < 0 else "左"
+            side, lr = ("右", "R") if f["r"][i] < 0 else ("左", "L")
             j = int(f["partner"][i])
             if j >= 0 and turning:
-                emit(k, "avoid", [i, j], f"{name(i)}向{side}转，避让{name(j)}", ("avoid", i, j), 150.0)
+                emit(k, "avoid", [i, j], f"{name(i)}向{side}转，避让{name(j)}", "turn", [i, j, lr], ("avoid", i, j), 150.0)
             elif j >= 0 and f["u"][i] < 0.6 * cfg.u_max and f["u"][i] < prev["u"][i] - 0.05:
-                emit(k, "avoid", [i, j], f"{name(i)}减速，让{name(j)}先通过", ("slow", i, j), 240.0)
+                emit(k, "avoid", [i, j], f"{name(i)}减速，让{name(j)}先通过", "slow", [i, j], ("slow", i, j), 240.0)
             elif j < 0 and turning and _island_ahead(f["pos"][i], f["psi"][i], scene) < 600.0:
-                emit(k, "avoid", [i], f"{name(i)}向{side}转，绕开前方的岛屿", ("island", i), 200.0)
+                emit(k, "avoid", [i], f"{name(i)}向{side}转，绕开前方的岛屿", "round", [i, lr], ("island", i), 200.0)
 
     # 近距离交会：两船靠近到 400 m 以内但没有相撞，在最近的那一刻播报
     for i in range(M):
@@ -111,16 +115,16 @@ def narrate(scene, frames, cfg: EnvConfig) -> list[dict]:
                 if not collided:
                     at = k + int(dist[k:end + 1].argmin())
                     emit(at, "close", [i, j],
-                         f"{name(i)}与{name(j)}近距离交会，最近时相距约 {int(round(dist[at], -1))} 米")
+                         f"{name(i)}与{name(j)}近距离交会，最近时相距约 {int(round(dist[at], -1))} 米",
+                         "close", [i, j, int(round(dist[at], -1))])
                 k = end + 1
 
     final = frames[-1]["status"]
     arrived = int((final == SUCCESS).sum())
     if arrived == M:
-        summary = f"全部 {M} 艘船都安全到达"
+        emit(len(frames) - 1, "info", [], f"全部 {M} 艘船都安全到达", "allIn", [M])
     else:
-        summary = f"航行结束：{arrived} 艘到达，{M - arrived} 艘没能到达"
-    emit(len(frames) - 1, "info", [], summary)
+        emit(len(frames) - 1, "info", [], f"航行结束：{arrived} 艘到达，{M - arrived} 艘没能到达", "end", [arrived, M - arrived])
     events.sort(key=lambda e: e["k"])
     return events
 
@@ -184,7 +188,8 @@ def build_benchmark(policies: dict, cfg: EnvConfig, conditions, episodes: int) -
     for scenario, n_ships, world in conditions:
         # 大场景每回合船多、耗时长，回合数按船数折算，保证统计的船次大致相同
         n = max(20, int(round(episodes * min(1.0, 8.0 / n_ships))))
-        row = {"label": scene_title(scenario, n_ships, world), "episodes": n}
+        row = {"label": scene_title(scenario, n_ships, world), "episodes": n,
+               "scenario": scenario, "ships": n_ships, "world": world}
         for key, policy in policies.items():
             stats, _, _ = run_episodes(policy, replace(scene_config(cfg, scenario, n_ships, world), n_envs=n),
                                        seed=12345)
