@@ -167,6 +167,10 @@ h2 { font-family: var(--font-display); font-weight: 600; font-size: 20px; margin
   .stage { grid-template-columns: 1fr; }
   .feed { max-height: 220px; }
 }
+@media (max-width: 620px) {
+  .overlay.tr { top: 46px; left: 10px; right: auto; }
+  .chart[data-view="3d"] { aspect-ratio: 1; }
+}
 @media (max-width: 480px) {
   .versus { grid-template-columns: 1fr; }
   .transport { grid-template-columns: auto 1fr; }
@@ -193,7 +197,7 @@ h2 { font-family: var(--font-display); font-weight: 600; font-size: 20px; margin
         <canvas id="chart" aria-label="俯视海图：船、目的地和岛屿"></canvas>
         <div id="view3d" aria-label="3D 实景：海面、岛屿、船和目的地光柱"></div>
         <div class="overlay tl"><div class="seg" id="viewSeg"><button data-view="3d">3D 实景</button><button data-view="2d">平面海图</button></div></div>
-        <div class="overlay tr" id="camBtns"><button id="camReset">回到全景</button><button id="zoomIn" aria-label="拉近镜头">＋</button><button id="zoomOut" aria-label="拉远镜头">－</button></div>
+        <div class="overlay tr" id="camBtns"><button id="camAuto" aria-pressed="true">自动镜头</button><button id="camReset">回到全景</button><button id="zoomIn" aria-label="拉近镜头">＋</button><button id="zoomOut" aria-label="拉远镜头">－</button></div>
         <p class="caption" id="caption" aria-live="polite"></p>
       </div>
       <div class="transport">
@@ -218,7 +222,7 @@ h2 { font-family: var(--font-display); font-weight: 600; font-size: 20px; margin
       <div class="card">
         <h2>每艘船现在在做什么</h2>
         <ul class="fleet" id="fleet"></ul>
-        <p class="hint">在 3D 实景里点一艘船，镜头会跟着它走；拖动画面可以转动视角。</p>
+        <p class="hint">「自动镜头」会跟着解说带你去看正在发生的事。点一艘船可以让镜头只跟着它；拖动画面转动视角，滚轮缩放。</p>
       </div>
       <div class="card">
         <h2>实况解说</h2>

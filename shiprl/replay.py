@@ -24,7 +24,7 @@ from .geometry import ray_circles
 
 VIEWER_DIR = os.path.join(os.path.dirname(__file__), "viewer")
 SCENARIO_NAMES = {"circle": "环形对穿", "random": "随机航线", "mixed": "混合"}
-DEFAULT_SCENES = ["random:30:5:12", "circle:8:3", "random:8:11"]
+DEFAULT_SCENES = ["random:30:3:12", "circle:8:7", "random:8:4"]
 
 
 def record(policy, cfg: EnvConfig, seed: int):

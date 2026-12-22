@@ -21,10 +21,12 @@
     rate: 40,                 // 模拟秒 / 现实秒
     focus: -1,                // 鼠标悬停的船
     follow: -1,               // 3D 镜头跟随的船
+    pair: -1,                 // 自动镜头同时框住的另一艘船
+    auto: saved.auto !== false, // 自动镜头：跟着解说里正在发生的事走
     view: saved.view === "2d" ? "2d" : "3d",
   };
   if (window.claude && window.claude.hot && window.claude.hot.snapshot) {
-    window.claude.hot.snapshot(() => ({ scene: state.scene, run: state.run, k: Math.floor(state.k), view: state.view }));
+    window.claude.hot.snapshot(() => ({ scene: state.scene, run: state.run, k: Math.floor(state.k), view: state.view, auto: state.auto }));
   }
 
   const scene = () => D.scenes[state.scene];
@@ -47,7 +49,8 @@
 
   // ---------- 读取某一时刻的船舶状态 ----------
   function shipAt(i, k) {
-    const fr = run().frames, a = Math.min(Math.floor(k), lastK()), b = Math.min(a + 1, lastK()), f = k - a;
+    k = Math.max(0, Math.min(k, lastK()));
+    const fr = run().frames, a = Math.floor(k), b = Math.min(a + 1, lastK()), f = k - a;
     const A = fr[a], B = fr[b], o = i * F;
     let dpsi = (B[o + 2] - A[o + 2]) / 100;
     dpsi = Math.atan2(Math.sin(dpsi), Math.cos(dpsi));
@@ -81,13 +84,28 @@
     if (v !== "3d") setFollow(-1);
     resize();
   }
-  function setFollow(i) {
-    state.follow = i;
+  function setFollow(i, pair) {
+    state.follow = i; state.pair = pair === undefined ? -1 : pair;
     [...$("fleet").children].forEach((li, k) => { li.classList.toggle("follow", k === i); li.setAttribute("aria-pressed", String(k === i)); });
-    $("camReset").textContent = i >= 0 ? "停止跟随 " + (i + 1) + "号船" : "回到全景";
+    $("camReset").textContent = i >= 0 && !state.auto ? "停止跟随 " + (i + 1) + "号船" : "回到全景";
+  }
+  function setAuto(on) {
+    state.auto = on; $("camAuto").setAttribute("aria-pressed", String(on));
+    if (!on && state.pair >= 0) state.pair = -1;
+    setFollow(on ? -1 : state.follow);
+  }
+  // 自动镜头：解说里出现新事件时，把镜头带到当事的船那里；一段时间没有新事件就回到全景
+  let autoSince = 0;
+  function director(ev) {
+    if (!state.auto || state.view !== "3d" || !state.playing) return;
+    const now = performance.now();
+    if (!ev.ships.length) { setFollow(-1); autoSince = now; return; }
+    if (now - autoSince < 4500 && ev.type !== "crash") return;
+    setFollow(ev.ships[0], ev.ships.length > 1 ? ev.ships[1] : -1); autoSince = now;
   }
   [...$("viewSeg").querySelectorAll("button")].forEach((b) => b.addEventListener("click", () => setView(b.dataset.view)));
-  $("camReset").addEventListener("click", () => { setFollow(-1); if (view3d) view3d.resetCamera(); });
+  $("camReset").addEventListener("click", () => { setAuto(false); setFollow(-1); if (view3d) view3d.resetCamera(); });
+  $("camAuto").addEventListener("click", () => setAuto(!state.auto));
   $("zoomIn").addEventListener("click", () => view3d && view3d.zoom(0.8));
   $("zoomOut").addEventListener("click", () => view3d && view3d.zoom(1.25));
 
@@ -96,8 +114,8 @@
     const M = nShips();
     view3d.render({
       ships: Array.from({ length: M }, (_, i) => shipAt(i, state.k)),
-      frames: run().frames, a: Math.min(Math.floor(state.k), lastK()), k: Math.min(state.k, lastK()), F,
-      focus: state.focus, follow: state.follow, time: performance.now() / 1000, still,
+      frames: run().frames, a: Math.max(0, Math.min(Math.floor(state.k), lastK())), k: Math.max(0, Math.min(state.k, lastK())), F,
+      focus: state.focus, follow: state.follow, pair: state.pair, time: performance.now() / 1000, still,
     });
   }
 
@@ -148,7 +166,7 @@
     }
 
     // 航迹
-    const fr = run().frames, a = Math.min(Math.floor(k), lastK());
+    const fr = run().frames, a = Math.max(0, Math.min(Math.floor(k), lastK()));
     for (let i = 0; i < M; i++) {
       const dim = state.focus >= 0 && state.focus !== i;
       ctx.strokeStyle = shipCol(i); ctx.lineWidth = state.focus === i ? 3.5 : 2.5; ctx.globalAlpha = dim ? 0.2 : 0.85;
@@ -247,7 +265,11 @@
       li.addEventListener("pointerleave", () => { state.focus = -1; draw(); });
       // 点一下：3D 镜头跟随这艘船；再点一下取消
       li.tabIndex = 0; li.setAttribute("role", "button"); li.setAttribute("aria-pressed", "false");
-      const toggle = () => { if (state.view !== "3d") return; setFollow(state.follow === i ? -1 : i); draw(); };
+      const toggle = () => {
+        if (state.view !== "3d") return;
+        const target = !state.auto && state.follow === i ? -1 : i;
+        setAuto(false); setFollow(target); draw();
+      };
       li.addEventListener("click", toggle);
       li.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(); } });
       ul.appendChild(li); fleetCache.push("");
@@ -304,6 +326,7 @@
       items[i].classList.toggle("now", i === cur);
     }
     const cap = $("caption");
+    if (cur >= 0) director(evs[cur]);
     if (cur >= 0) {
       cap.textContent = evs[cur].text; cap.dataset.type = evs[cur].type;
       const feed = $("feed"), el = items[cur];
@@ -400,17 +423,19 @@
     e.preventDefault(); $("play").click();
   });
 
-  let prev = performance.now();
+  let prev = 0;
   function tick(now) {
-    const dt = Math.min((now - prev) / 1000, 0.1); prev = now;
+    // 第一帧的时间戳可能早于脚本启动时刻，时间步不能为负
+    const dt = prev ? Math.max(0, Math.min((now - prev) / 1000, 0.1)) : 0; prev = now;
     if (state.playing) {
       state.k += dt * state.rate / D.stepDt;
       if (state.k >= lastK()) { state.k = lastK(); state.playing = false; }
       render();
     } else if (state.view === "3d" && !still) draw();   // 暂停时海浪和镜头仍然在动
+    if (state.auto && state.follow >= 0 && now - autoSince > 9000) setFollow(-1);
     requestAnimationFrame(tick);
   }
 
-  buildPickers(); buildBench(); load(); setView(state.view);
+  buildPickers(); buildBench(); load(); setView(state.view); setAuto(state.auto);
   requestAnimationFrame(tick);
 })();

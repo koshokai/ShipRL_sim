@@ -519,7 +519,7 @@
       renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix();
     }
 
-    /* view: { ships: [{x, y, psi, status, partner}], frames, a, k, F, focus, follow, time, still } */
+    /* view: { ships: [{x, y, psi, status, partner}], frames, a, k, F, focus, follow, pair, time, still } */
     function render(view) {
       if (!cur) return;
       const M = ships.length, st = view.ships, t = view.still ? 0 : view.time, fr = view.frames, F = view.F;
@@ -615,9 +615,13 @@
       // 镜头：跟随某艘船，或停在使用者摆好的位置
       const dt = Math.min(Math.max(view.time - lastT, 0), 0.1); lastT = view.time;
       if (view.follow >= 0 && view.follow < M) {
-        const s = st[view.follow];
+        const s = st[view.follow], o = view.pair >= 0 && view.pair < M && st[view.pair].status === ACTIVE ? st[view.pair] : null;
         if (wasFollow !== view.follow) { followOffset = 0; want.radius = 19; want.pol = 1.31; }
-        want.target.set(PX(s.x), 1.4, PZ(s.y));
+        if (o) {                                     // 自动镜头：把两艘当事船都框进画面
+          const gap = Math.hypot(s.x - o.x, s.y - o.y) * S;
+          want.target.set((PX(s.x) + PX(o.x)) / 2, 1.0, (PZ(s.y) + PZ(o.y)) / 2);
+          want.radius = Math.max(22, Math.min(gap * 1.5 + 14, 70)); want.pol = 1.08;
+        } else want.target.set(PX(s.x), 1.4, PZ(s.y));
         want.az = Math.atan2(-Math.cos(s.psi), Math.sin(s.psi)) + followOffset;
       } else if (wasFollow >= 0) resetCamera();
       wasFollow = view.follow;
