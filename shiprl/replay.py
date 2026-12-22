@@ -241,8 +241,8 @@ def main():
     if args.learning and os.path.exists(args.learning):
         with open(args.learning, encoding="utf-8") as fh:
             learning = json.load(fh)
-        scenes.append(learning.pop("scene"))          # 各训练阶段的回放作为一个额外的场景
-        learning["sceneId"] = scenes[-1]["id"]
+        scenes.insert(0, learning.pop("scene"))       # 训练过程放在最前面：打开网页先看到的就是训练动画
+        learning["sceneId"] = scenes[0]["id"]
         data["learning"] = learning
     print(f"saved {export(data, args.out)}")
 

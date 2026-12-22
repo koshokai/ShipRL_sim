@@ -20,7 +20,8 @@ from .evaluate import run_episodes
 from .ppo import load_checkpoint
 from .replay import build_scene, parse_scene, scene_config, scene_title
 
-DEFAULT_STAGES = [0, 300_000, 1_000_000, 3_000_000, 10_000_000]   # 另外总会加上最后一个存档
+# 逐阶段回放用的训练步数（取最接近的存档），另外总会加上最后一个存档
+DEFAULT_STAGES = [0, 300_000, 600_000, 1_000_000, 1_500_000, 2_500_000, 5_000_000, 12_000_000]
 
 
 def load_snapshots(run_dir: str) -> list[tuple[int, str]]:
@@ -77,7 +78,7 @@ def stage_scene(stages, spec: str) -> dict:
         policies[f"stage{n}"], cfg = policy_of(path)
     scene = build_scene(policies, cfg, scenario, n_ships, seed, world)
     scene["id"] = "learning-" + scene["id"]
-    scene["title"] = "学习过程 · " + scene_title(scenario, n_ships, world)
+    scene["title"] = "训练过程 · " + scene_title(scenario, n_ships, world)
     scene["pilots"] = []
     for n, (steps, _) in enumerate(stages):
         res = scene["runs"][f"stage{n}"]["result"]

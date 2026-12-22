@@ -26,7 +26,8 @@
     view: saved.view === "2d" ? "2d" : "3d",
   };
   if (window.claude && window.claude.hot && window.claude.hot.snapshot) {
-    window.claude.hot.snapshot(() => ({ scene: state.scene, run: state.run, k: Math.floor(state.k), view: state.view, auto: state.auto }));
+    window.claude.hot.snapshot(() => ({ scene: state.scene, run: state.run, k: Math.floor(state.k), view: state.view, auto: state.auto,
+      folded: [...document.querySelectorAll(".card.folded")].map((c) => c.dataset.fold) }));
   }
 
   const scene = () => D.scenes[state.scene];
@@ -42,7 +43,8 @@
   const pilotInfo = (key) => {
     const p = (scene().pilots || []).find((q) => q.key === key);
     if (!p) return PILOTS[key] || { who: key, how: "" };
-    return { who: p.who, how: p.steps ? "≈ 累计航行 " + sailTime(p.steps) : "舵和车钟都是乱打的", num: runKeys().indexOf(key) + 1 };
+    return { who: p.steps ? wan(p.steps) : "还没学", num: runKeys().indexOf(key) + 1,
+             how: p.who + (p.steps ? "，≈ 累计航行 " + sailTime(p.steps) : "，舵和车钟都是乱打的") };
   };
   const nShips = () => scene().start.length;
   const world = () => scene().world || D.world;
@@ -110,7 +112,7 @@
   // 自动镜头：解说里出现新事件时，把镜头带到当事的船那里；一段时间没有新事件就回到全景
   let autoSince = 0;
   function director(ev) {
-    if (!state.auto || state.view !== "3d" || !state.playing) return;
+    if (!state.auto || state.view !== "3d" || !state.playing || scene().pilots) return;   // 训练动画节奏快，镜头保持全景
     const now = performance.now();
     if (!ev.ships.length) { setFollow(-1); autoSince = now; return; }
     if (now - autoSince < 4500 && ev.type !== "crash") return;
@@ -359,7 +361,7 @@
     SPEEDS.forEach(([label, rate]) => {
       const b = document.createElement("button"); b.className = "tab"; b.textContent = label;
       b.dataset.rate = rate;
-      b.addEventListener("click", () => setRate(rate));
+      b.addEventListener("click", () => { userRate = true; setRate(rate); });
       sp.appendChild(b);
     });
   }
@@ -379,6 +381,7 @@
       b.querySelector(".who").textContent = p.who;
       if (p.num) { const n = document.createElement("span"); n.className = "num"; n.textContent = p.num; b.querySelector(".who").prepend(n); }
       b.querySelector(".how").textContent = p.how;
+      if (p.num) b.title = p.how;
       b.querySelector("b").textContent = res.arrived + " / " + M;
       b.addEventListener("click", () => { state.run = key; state.k = 0; state.playing = true; load(); });
       box.appendChild(b);
@@ -411,6 +414,10 @@
   const L = D.learning;
   const FAIL = [["ship_collision", "撞上别的船", "--s1"], ["grounding", "撞岛或驶出海域", "--s2"], ["timeout", "没能按时到达", "--s3"]];
   const failOf = (p) => 1 - p.success;
+  // 横轴用对数式刻度：前 100 万步占掉三分之一的宽度，因为大部分本事是在那时学会的
+  const X0 = 2e5;
+  const xFrac = (s, maxS) => Math.log1p(s / X0) / Math.log1p(maxS / X0);
+  const xInv = (u, maxS) => X0 * Math.expm1(u * Math.log1p(maxS / X0));
   const pct = (v) => (v * 100).toFixed(v > 0 && v < 0.0995 ? 1 : 0) + "%";
   const NS = "http://www.w3.org/2000/svg";
   const svgEl = (tag, attrs, parent) => {
@@ -477,7 +484,7 @@
     const H = Math.round(Math.max(230, Math.min(340, W * 0.4))), m = { l: 44, r: 20, t: 16, b: 40 };
     const pts = L.points, maxS = pts[pts.length - 1].steps, yMax = learnZoom ? 0.1 : 1;
     const iw = W - m.l - m.r, ih = H - m.t - m.b;
-    const x = (s) => m.l + iw * Math.sqrt(s / maxS);
+    const x = (s) => m.l + iw * xFrac(s, maxS);
     const y = (v) => m.t + ih * (1 - v / yMax);
     box.textContent = "";
     const svg = svgEl("svg", { width: W, height: H, viewBox: "0 0 " + W + " " + H, role: "img",
@@ -490,10 +497,10 @@
       svgEl("line", { x1: m.l, x2: W - m.r, y1: y(v), y2: y(v), style: "stroke: var(--line)", "stroke-width": 1 }, svg);
       svgEl("text", { x: m.l - 8, y: y(v) + 4, "text-anchor": "end" }, svg).textContent = (v * 100).toFixed(yMax < 1 && i % 2 ? 1 : 0) + "%";
     }
-    // 横轴刻度（平方根刻度：前期拉开，后期压紧）
+    // 横轴刻度（前期拉开，后期压紧）
     let lastX = -1e9;
-    [0, 2.5e5, 1e6, 2.5e6, 5e6, 1e7, 2e7, 3e7, 4e7, 6e7, 8e7, 1e8].filter((s) => s <= maxS * 1.001).forEach((s) => {
-      if (x(s) - lastX < 62) return;
+    [0, 2.5e5, 5e5, 1e6, 2e6, 5e6, 1e7, 2e7, 4e7, 8e7].filter((s) => s <= maxS * 1.001).forEach((s) => {
+      if (x(s) - lastX < 58) return;
       lastX = x(s);
       svgEl("line", { x1: x(s), x2: x(s), y1: H - m.b, y2: H - m.b + 5, style: "stroke: var(--ink-2)", "stroke-width": 1 }, svg);
       svgEl("text", { x: x(s), y: H - m.b + 19, "text-anchor": "middle" }, svg).textContent = s ? wan(s).replace("步", "") : "0";
@@ -560,7 +567,82 @@
       .textContent = "最后 " + pct(failOf(end));
   }
 
+  // ---------- 训练动画：右侧曲线跟着左侧的回放一起往前走 ----------
+  let live = null;
+  function buildLive() {
+    const card = $("liveCard"), on = !!(L && scene().pilots && state.scene === learnScene());
+    card.hidden = !on;
+    document.querySelector(".stage").classList.toggle("learning", on);
+    if (!on) { live = null; return; }
+    const box = $("liveChart"), W = box.clientWidth;
+    if (!W || (live && live.W === W)) return;
+    const H = Math.round(Math.max(190, Math.min(250, W * 0.6))), m = { l: 40, r: 14, t: 12, b: 34 };
+    const pts = L.points, maxS = pts[pts.length - 1].steps, iw = W - m.l - m.r, ih = H - m.t - m.b;
+    const x = (s) => m.l + iw * xFrac(s, maxS), y = (v) => m.t + ih * (1 - v);
+    box.textContent = "";
+    const svg = svgEl("svg", { width: W, height: H, viewBox: "0 0 " + W + " " + H, role: "img",
+      "aria-label": "出事的船所占比例随训练量下降：从 " + pct(failOf(pts[0])) + " 降到 " + pct(failOf(pts[pts.length - 1])) }, box);
+    const clipRect = svgEl("rect", { x: m.l, y: 0, width: 0, height: H }, svgEl("clipPath", { id: "liveClip" }, svgEl("defs", {}, svg)));
+    for (let i = 0; i <= 4; i++) {
+      svgEl("line", { x1: m.l, x2: W - m.r, y1: y(i / 4), y2: y(i / 4), style: "stroke: var(--line)", "stroke-width": 1 }, svg);
+      svgEl("text", { x: m.l - 7, y: y(i / 4) + 4, "text-anchor": "end" }, svg).textContent = i * 25 + "%";
+    }
+    let lastX = -1e9;
+    [0, 2.5e5, 1e6, 5e6, 2e7, 4e7, 8e7].filter((s) => s <= maxS * 1.001).forEach((s) => {
+      if (x(s) - lastX < 50) return;
+      lastX = x(s);
+      svgEl("line", { x1: x(s), x2: x(s), y1: H - m.b, y2: H - m.b + 5, style: "stroke: var(--ink-2)", "stroke-width": 1 }, svg);
+      svgEl("text", { x: x(s), y: H - m.b + 18, "text-anchor": "middle" }, svg).textContent = s ? wan(s).replace("步", "") : "0";
+    });
+    svgEl("text", { x: W - m.r, y: H - 2, "text-anchor": "end" }, svg).textContent = "训练量（步）→";
+    const g = svgEl("g", { "clip-path": "url(#liveClip)" }, svg);
+    let base = pts.map(() => 0);
+    FAIL.forEach(([k, , color]) => {
+      const top = pts.map((p, i) => base[i] + p[k]);
+      let d = "";
+      pts.forEach((p, i) => { d += (i ? "L" : "M") + x(p.steps).toFixed(1) + " " + y(top[i]).toFixed(1); });
+      for (let i = pts.length - 1; i >= 0; i--) d += "L" + x(pts[i].steps).toFixed(1) + " " + y(base[i]).toFixed(1);
+      svgEl("path", { d: d + "Z", style: "fill: var(" + color + "); stroke: var(--panel)", "stroke-width": 2, "stroke-linejoin": "round" }, g);
+      base = top;
+    });
+    svgEl("polyline", { points: pts.map((p) => x(p.steps).toFixed(1) + "," + y(failOf(p)).toFixed(1)).join(" "),
+      fill: "none", style: "stroke: var(--ink)", "stroke-width": 2, "stroke-linejoin": "round" }, g);
+    svgEl("line", { x1: m.l, x2: W - m.r, y1: H - m.b, y2: H - m.b, style: "stroke: var(--ink-2)", "stroke-width": 1 }, svg);
+    const guide = svgEl("line", { y1: m.t, y2: H - m.b, style: "stroke: var(--accent)", "stroke-width": 1, "stroke-dasharray": "3 3" }, svg);
+    const dot = svgEl("circle", { r: 6, class: "live-dot" }, svg);
+    if (!$("liveLegend").children.length) {
+      FAIL.forEach(([, label, color]) => {
+        const li = document.createElement("li"), sw = document.createElement("span");
+        sw.className = "sw"; sw.style.background = "var(" + color + ")"; li.append(sw, label); $("liveLegend").appendChild(li);
+      });
+      $("liveHint").textContent = "左边是同一片海、同样的起点和终点，让练到不同程度的 AI 各开一遍，从什么都不会到全部到达，循环播放。" +
+        "右边的曲线是它在 " + L.episodes + " 片随机海域的统一考试里出事的船占多少。";
+    }
+    live = { W, m, iw, x, y, maxS, xs: pts.map((p) => x(p.steps)), clipRect, guide, dot };
+  }
+  function updateLive() {
+    if (!live) return;
+    const pl = scene().pilots, n = Math.max(0, runKeys().indexOf(state.run)), pts = L.points;
+    const f = lastK() ? Math.min(state.k / lastK(), 1) : 1;
+    const x0 = live.x(pl[n].steps), x1 = n + 1 < pl.length ? live.x(pl[n + 1].steps) : x0;
+    const cx = x0 + (x1 - x0) * f;                      // 本阶段播放期间，曲线推进到下一个阶段的位置
+    let i = 0;
+    while (i < pts.length - 2 && live.xs[i + 1] < cx) i++;
+    const t = Math.max(0, Math.min(1, (cx - live.xs[i]) / Math.max(live.xs[i + 1] - live.xs[i], 1e-6)));
+    const v = failOf(pts[i]) + t * (failOf(pts[i + 1]) - failOf(pts[i]));
+    const steps = xInv((cx - live.m.l) / live.iw, live.maxS);
+    live.clipRect.setAttribute("width", Math.max(cx - live.m.l, 0).toFixed(1));
+    live.guide.setAttribute("x1", cx.toFixed(1)); live.guide.setAttribute("x2", cx.toFixed(1));
+    live.dot.setAttribute("cx", cx.toFixed(1)); live.dot.setAttribute("cy", live.y(v).toFixed(1));
+    const done = n === pl.length - 1 && f >= 1;
+    $("liveCard").classList.toggle("done", done);
+    $("liveStage").textContent = "阶段 " + (n + 1) + " / " + pl.length;
+    $("liveSteps").textContent = steps < 5000 ? "还没开始学" : "已训练 " + wan(steps);
+    $("liveFail").textContent = pct(v);
+  }
+
   // ---------- 播放控制 ----------
+  let userRate = false;
   let nextAt = 0;
   let loadedScene = -1;
   function load() {
@@ -570,7 +652,9 @@
     if (view3d && loadedScene !== state.scene) {
       view3d.load(scene(), Math.max(...Object.values(scene().runs).map((r) => r.frames.length)));
     }
-    if (loadedScene !== state.scene) { setRate(lastK() > 250 ? 110 : 40); loadedScene = state.scene; }   // 航程长的场景默认快放
+    if (loadedScene !== state.scene) { userRate = false; setRate(lastK() > 250 ? 110 : 40); loadedScene = state.scene; }   // 航程长的场景默认快放
+    if (scene().pilots && !userRate) setRate(Math.max(110, lastK() * D.stepDt / 7));   // 训练动画：每个阶段最多播 7 秒
+    buildLive();
     [...$("sceneTabs").querySelectorAll("button")].forEach((b, i) => b.setAttribute("aria-pressed", String(i === state.scene)));
     buildVersus(); buildFleet(); buildFeed(); setFollow(Math.min(state.follow, nShips() - 1));
     $("scrub").max = lastK();
@@ -582,7 +666,7 @@
     $("scrub").value = state.k;
     $("clockNow").textContent = mmss(state.k * D.stepDt);
     $("play").textContent = state.playing ? "❚❚" : (state.k >= lastK() ? "↺" : "▶");
-    updateFleet(); updateFeed(); draw();
+    updateFleet(); updateFeed(); updateLive(); draw();
   }
   function seek(k) { nextAt = 0; state.k = Math.max(0, Math.min(k, lastK())); state.playing = false; render(); }
   $("play").addEventListener("click", () => {
@@ -604,18 +688,34 @@
       state.k += dt * state.rate / D.stepDt;
       if (state.k >= lastK()) {
         state.k = lastK(); state.playing = false;
-        // 学习过程：一个阶段播完，稍等片刻自动接着播下一个阶段
-        if (scene().pilots && runKeys().indexOf(state.run) < runKeys().length - 1) nextAt = now + 1800;
+        // 训练动画：一个阶段播完，稍等片刻接着播下一个阶段；最后一个阶段播完多停一会儿，再从头循环
+        if (scene().pilots) nextAt = now + (runKeys().indexOf(state.run) < runKeys().length - 1 ? 1300 : 4500);
       }
       render();
     } else if (state.view === "3d" && !still) draw();   // 暂停时海浪和镜头仍然在动
     if (state.auto && state.follow >= 0 && now - autoSince > 9000) setFollow(-1);
     if (nextAt && now >= nextAt) {
-      nextAt = 0; state.run = runKeys()[runKeys().indexOf(state.run) + 1]; state.k = 0; state.playing = true; setFollow(-1); load();
+      nextAt = 0; state.run = runKeys()[(runKeys().indexOf(state.run) + 1) % runKeys().length]; state.k = 0; state.playing = true; setFollow(-1); load();
     }
     requestAnimationFrame(tick);
   }
 
+  // 卡片最小化：标题右边加一个「收起 / 展开」按钮
+  document.querySelectorAll(".card[data-fold]").forEach((card) => {
+    const head = document.createElement("div"), btn = document.createElement("button");
+    head.className = "card-head"; btn.className = "fold"; btn.type = "button";
+    const title = card.querySelector("h2");
+    card.insertBefore(head, title); head.append(title, btn);
+    const set = (folded) => {
+      card.classList.toggle("folded", folded);
+      btn.textContent = folded ? "＋ 展开" : "－ 收起";
+      btn.setAttribute("aria-expanded", String(!folded));
+      btn.setAttribute("aria-label", (folded ? "展开：" : "收起：") + title.textContent);
+    };
+    btn.addEventListener("click", () => set(!card.classList.contains("folded")));
+    set((saved.folded || []).includes(card.dataset.fold));
+  });
   buildPickers(); buildBench(); buildLearning(); load(); setView(state.view); setAuto(state.auto);
+  new ResizeObserver(() => { buildLive(); updateLive(); }).observe($("liveChart"));
   requestAnimationFrame(tick);
 })();
