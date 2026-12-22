@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AI 学开船 航行回放</title>
-<meta name="claude:search" content="一个船舶自动避让模拟器的交互式回放页面。在俯视海图上播放几艘船各自驶向目的地的过程，有 3D 实景和平面海图两种视图，可以暂停、拖动时间轴、切换场景，并对比未训练的直航策略和强化学习训练后的 AI。旁边有每艘船的状态卡片和中文实况解说，下方有大量随机测试的整体到达率。海图风格，支持深色模式。又名 ShipRL 回放、多船避碰可视化。">
+<meta name="claude:search" content="一个船舶自动避让模拟器的交互式回放页面。在俯视海图上播放几艘船各自驶向目的地的过程，有 3D 实景和平面海图两种视图，可以暂停、拖动时间轴、切换场景，并对比未训练的直航策略和强化学习训练后的 AI。还有一张失误率随训练量下降的学习曲线，可以点开回放 AI 在各个训练阶段是怎么开船的。旁边有每艘船的状态卡片和中文实况解说，下方有大量随机测试的整体到达率。海图风格，支持深色模式。又名 ShipRL 回放、多船避碰可视化。">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Noto+Serif+SC:wght@600;900&display=swap" rel="stylesheet">
 <style>
@@ -86,6 +86,11 @@ h2 { font-family: var(--font-display); font-weight: 600; font-size: 20px; margin
 .pilot .score b { display: block; font-family: var(--font-display); font-size: 26px; font-weight: 900; color: var(--ink); }
 .pilot .score b.all { color: var(--good); }
 .pilot .score b.none { color: var(--bad); }
+.pilot .num { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--ink); color: var(--bg); font-size: 12px; font-weight: 700; margin-right: 7px; font-variant-numeric: normal; vertical-align: 2px; }
+.versus.stages { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
+.versus.stages .pilot { padding: 9px 12px; }
+.versus.stages .pilot .who { font-size: 14px; }
+.versus.stages .pilot .score b { font-size: 20px; }
 
 /* 主体：海图 + 侧栏 */
 .stage { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(280px, 1fr); gap: 18px; align-items: start; }
@@ -161,6 +166,35 @@ h2 { font-family: var(--font-display); font-weight: 600; font-size: 20px; margin
 .bar-row.ai .bar i { background: var(--accent); }
 .bar-row b { color: var(--ink); text-align: right; }
 .notes { color: var(--ink-2); font-size: 14px; max-width: 46em; margin: 0; }
+
+/* 学习过程 */
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; }
+.tile { border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; }
+.tile .k, .tile .s { font-size: 13px; color: var(--ink-2); }
+.tile .v { font-family: var(--font-display); font-weight: 900; font-size: 30px; line-height: 1.25; }
+.learn-head { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; justify-content: space-between; }
+.sw { flex: none; width: 11px; height: 11px; border-radius: 2px; display: inline-block; }
+.sw.line { height: 2px; width: 16px; border-radius: 1px; background: var(--ink); }
+.learn-chart { position: relative; width: 100%; }
+.learn-chart svg { display: block; overflow: visible; }
+.learn-chart text { font-size: 12px; fill: var(--ink-2); font-family: var(--font-body); }
+.learn-chart .stage-dot { cursor: pointer; }
+.learn-chart .stage-dot circle { fill: var(--ink); stroke: var(--panel); stroke-width: 2; }
+.learn-chart .stage-dot text { fill: var(--bg); font-weight: 700; font-size: 11px; }
+.learn-chart .stage-dot.on circle { fill: var(--accent); }
+.learn-chart .stage-dot.on text { fill: #fff; }
+.learn-chart .stage-dot:focus-visible { outline: none; }
+.learn-chart .stage-dot:focus-visible circle { stroke: var(--accent); stroke-width: 3; }
+.tip { position: absolute; top: 8px; pointer-events: none; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: 13px; box-shadow: 0 4px 14px rgb(0 0 0 / .14); min-width: 190px; z-index: 3; }
+.tip .head { font-weight: 600; }
+.tip .sub { color: var(--ink-2); font-size: 12px; margin-bottom: 4px; }
+.tip .row { display: grid; grid-template-columns: 16px 1fr auto; gap: 6px; align-items: center; color: var(--ink-2); }
+.tip .row b { color: var(--ink); }
+.learn-table summary { cursor: pointer; font-size: 13px; color: var(--ink-2); }
+.learn-table table { border-collapse: collapse; font-size: 13px; margin-top: 8px; }
+.learn-table th, .learn-table td { text-align: right; padding: 3px 12px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.learn-table th { color: var(--ink-2); font-weight: 600; }
+.learn-table div { overflow-x: auto; }
 .notes + .notes { margin-top: -10px; }
 
 @media (max-width: 860px) {
@@ -172,7 +206,7 @@ h2 { font-family: var(--font-display); font-weight: 600; font-size: 20px; margin
   .chart[data-view="3d"] { aspect-ratio: 1; }
 }
 @media (max-width: 480px) {
-  .versus { grid-template-columns: 1fr; }
+  .versus, .versus.stages { grid-template-columns: 1fr; }
   .transport { grid-template-columns: auto 1fr; }
   .clock { grid-column: 1 / -1; }
 }
@@ -230,6 +264,19 @@ h2 { font-family: var(--font-display); font-weight: 600; font-size: 20px; margin
         <p class="hint">点任意一条解说可以跳到那一刻。</p>
       </div>
     </aside>
+  </section>
+
+  <section class="card" id="learnCard" hidden>
+    <h2>失误是怎么一点点降下来的</h2>
+    <p class="notes" id="learnNote"></p>
+    <div class="tiles" id="learnTiles"></div>
+    <div class="learn-head">
+      <ul class="legend" id="learnLegend" aria-label="图例"></ul>
+      <button class="tab" id="learnZoom" aria-pressed="false">放大看 10% 以下</button>
+    </div>
+    <div class="learn-chart" id="learnChart"></div>
+    <p class="hint" id="learnHint"></p>
+    <details class="learn-table"><summary>查看数据表</summary><div id="learnTable"></div></details>
   </section>
 
   <section class="card" id="benchCard">

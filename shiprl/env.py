@@ -316,8 +316,12 @@ class ShipNavEnv:
 
         [0:6]   目标距离、目标方位 cos/sin、航速、转首角速度、舵角
         [6:6+R] 测距射线（岛屿 + 边界）
-        其余     最近 K 艘他船：存在标志、相对位置 xy、相对速度 xy、DCPA、TCPA、
+        其余     最近 K 艘他船，每艘 NEIGHBOR_DIM 维：
+                 存在标志、相对位置 xy、相对速度 xy、
+                 接近程度（1 km 内由 0 升到 1）、方位 cos/sin、
+                 DCPA 危险程度、TCPA、碰撞危险度（与奖励中的定义相同，不含角色权重）、
                  本船是让路船 / 本船是直航船
+        距离和 DCPA 用「越危险越接近 1」的形式给出，近处分辨率更高，网络更容易察觉危险。
         """
         c = self.cfg
         E, M, K = c.n_envs, c.n_ships, c.n_neighbors
@@ -336,14 +340,22 @@ class ShipNavEnv:
         order = np.argsort(np.where(visible, rel["dist"], np.inf), axis=-1)[..., :K]
         take = lambda x: np.take_along_axis(x, order, axis=-1)
         present = take(visible)
+        dist, px, py = take(rel["dist"]), take(rel["px"]), take(rel["py"])
+        dcpa, tcpa = take(rel["dcpa"]), take(rel["tcpa"])
+        near = np.clip(1.0 - dcpa / c.colregs_dcpa, 0.0, 1.0)
+        soon = np.clip(1.0 - tcpa / c.colregs_tcpa, 0.0, 1.0)
+        safe = np.maximum(dist, 1.0)
         feats = np.stack([
-            np.ones_like(rel["dist"][..., :order.shape[-1]]),
-            take(rel["px"]) / c.sensor_range,
-            take(rel["py"]) / c.sensor_range,
+            np.ones_like(dist),
+            px / c.sensor_range,
+            py / c.sensor_range,
             take(rel["vx"]) / (2.0 * c.u_max),
             take(rel["vy"]) / (2.0 * c.u_max),
-            np.clip(take(rel["dcpa"]) / 1000.0, 0.0, 1.0),
-            np.clip(take(rel["tcpa"]) / c.colregs_tcpa, -1.0, 1.0),
+            np.clip(1.0 - dist / 1000.0, 0.0, 1.0),
+            px / safe, py / safe,
+            near,
+            np.clip(tcpa / c.colregs_tcpa, -1.0, 1.0),
+            near * soon * take(self._risk(rel)),
             take(roles["give_way"] | roles["head_on"]).astype(np.float64),
             take(roles["stand_on"]).astype(np.float64),
         ], axis=-1) * present[..., None]

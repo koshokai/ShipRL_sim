@@ -6,6 +6,8 @@ import numpy as np
 import torch
 import torch.nn as nn
 
+from .config import NEIGHBOR_DIM, OWN_DIM
+
 
 def _mlp(sizes, out_gain):
     layers = []
@@ -20,12 +22,37 @@ def _mlp(sizes, out_gain):
     return nn.Sequential(*layers)
 
 
-class ActorCritic(nn.Module):
-    def __init__(self, obs_dim: int, act_dim: int, hidden: int = 256):
+class SetNet(nn.Module):
+    """本船特征直接进主干；每艘他船先经过同一个小网络编码，再做最大/平均池化。
+
+    对他船共享权重：学会避让「一艘船」就等于学会避让任何位置上的任何一艘，
+    输出也与他船的排列顺序、数量无关。
+    """
+
+    def __init__(self, own_dim, n_neighbors, neighbor_dim, hidden, out_dim, out_gain, embed=64):
         super().__init__()
-        self.pi = _mlp([obs_dim, hidden, hidden, act_dim], 0.01)
-        self.v = _mlp([obs_dim, hidden, hidden, 1], 1.0)
-        self.log_std = nn.Parameter(torch.full((act_dim,), -0.5))
+        self.own_dim, self.k, self.nd = own_dim, n_neighbors, neighbor_dim
+        self.phi = _mlp([neighbor_dim + OWN_DIM, embed, embed], np.sqrt(2.0))
+        self.trunk = _mlp([own_dim + 2 * embed, hidden, hidden, out_dim], out_gain)
+
+    def forward(self, obs):
+        own = obs[..., :self.own_dim]
+        nb = obs[..., self.own_dim:].reshape(*obs.shape[:-1], self.k, self.nd)
+        ctx = own[..., None, :OWN_DIM].expand(*nb.shape[:-1], OWN_DIM)
+        h = torch.tanh(self.phi(torch.cat([nb, ctx], dim=-1)))
+        mask = nb[..., :1]                                    # 存在标志
+        h_max = (h * mask - (1.0 - mask)).max(dim=-2).values  # 不存在的他船记为 -1（tanh 的下界）
+        h_mean = (h * mask).sum(dim=-2) / mask.sum(dim=-2).clamp(min=1.0)
+        return self.trunk(torch.cat([own, h_max, h_mean], dim=-1))
+
+
+class ActorCritic(nn.Module):
+    def __init__(self, cfg, hidden: int = 256):
+        super().__init__()
+        shape = (cfg.own_dim, cfg.n_neighbors, NEIGHBOR_DIM, hidden)
+        self.pi = SetNet(*shape, cfg.act_dim, 0.01)
+        self.v = SetNet(*shape, 1, 1.0)
+        self.log_std = nn.Parameter(torch.full((cfg.act_dim,), -0.5))
 
     def dist(self, obs):
         return torch.distributions.Normal(self.pi(obs), self.log_std.exp())
@@ -92,8 +119,8 @@ def load_checkpoint(path):
     from .config import EnvConfig
     ckpt = torch.load(path, map_location="cpu", weights_only=True)
     cfg = EnvConfig(**ckpt["cfg"])
-    hidden = ckpt["model"]["pi.0.weight"].shape[0]
-    model = ActorCritic(cfg.obs_dim, cfg.act_dim, hidden)
+    hidden = ckpt["model"]["pi.trunk.0.weight"].shape[0]
+    model = ActorCritic(cfg, hidden)
     model.load_state_dict(ckpt["model"])
     model.eval()
     return model, cfg, ckpt.get("extra", {})

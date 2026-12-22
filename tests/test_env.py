@@ -3,6 +3,7 @@ import pytest
 
 from shiprl import EnvConfig, ShipNavEnv
 from shiprl.baselines import straight_policy
+from shiprl.config import NEIGHBOR_DIM
 from shiprl.env import COLLISION, GROUNDING, SUCCESS, TIMEOUT
 from shiprl.geometry import cpa, ray_box, ray_circles, wrap
 
@@ -118,11 +119,14 @@ def test_lidar_and_neighbor_observation():
     cfg = env.cfg
     assert np.isclose(obs[6], 800.0 / cfg.lidar_range)          # 船首射线打到岛屿
     assert np.isclose(obs[6 + cfg.n_rays // 2], 1.0)            # 船尾方向 2000 m 外才是边界 -> 量程上限
-    nb = obs[6 + cfg.n_rays:6 + cfg.n_rays + 7]  # 前 7 项：存在、位置、速度、DCPA、TCPA
+    nb = obs[cfg.own_dim:cfg.own_dim + NEIGHBOR_DIM]
     assert nb[0] == 1.0
     assert np.isclose(nb[1], 0.0, atol=1e-6) and np.isclose(nb[2], 1000.0 / cfg.sensor_range)
     assert np.allclose(nb[3:5], 0.0, atol=1e-6)                 # 相对速度为零
-    assert np.allclose(obs[6 + cfg.n_rays + 9:], 0.0)           # 没有第二艘他船 -> 补零
+    assert np.isclose(nb[5], 0.0, atol=1e-6)                    # 相距 1000 m -> 接近程度为 0
+    assert np.isclose(nb[6], 0.0, atol=1e-6) and np.isclose(nb[7], 1.0)   # 方位：正左舷
+    assert nb[10] == 0.0                                        # 并行不接近 -> 没有碰撞危险
+    assert np.allclose(obs[cfg.own_dim + NEIGHBOR_DIM:], 0.0)   # 没有第二艘他船 -> 补零
 
 
 @pytest.mark.parametrize("other_side, expected", [(-1, True), (+1, False)])
@@ -172,10 +176,33 @@ def test_ppo_update_survives_single_sample_minibatch():
     from shiprl.ppo import ActorCritic, ppo_update
 
     torch.manual_seed(0)
-    model = ActorCritic(8, 2, hidden=16)
+    cfg = EnvConfig(n_rays=4, n_neighbors=2)
+    model = ActorCritic(cfg, hidden=16)
     opt = torch.optim.Adam(model.parameters(), lr=1e-3)
     n = 33
-    batch = {"obs": torch.randn(n, 8), "act": torch.randn(n, 2), "logp": torch.randn(n),
+    batch = {"obs": torch.randn(n, cfg.obs_dim), "act": torch.randn(n, 2), "logp": torch.randn(n),
              "adv": torch.randn(n), "ret": torch.randn(n)}
     ppo_update(model, opt, batch, epochs=2, minibatch=16, clip=0.2, vf_coef=0.5, ent_coef=0.0, max_grad_norm=0.5)
     assert all(torch.isfinite(p).all() for p in model.parameters())
+
+
+def test_policy_ignores_neighbor_order_and_absent_slots():
+    """他船编码器共享权重并做池化：调换他船顺序、或在空位里填任何数，输出都不变。"""
+    import torch
+
+    from shiprl.ppo import ActorCritic
+
+    torch.manual_seed(0)
+    cfg = EnvConfig(n_neighbors=3)
+    model = ActorCritic(cfg, hidden=32)
+    obs = torch.randn(5, cfg.obs_dim)
+    nb = obs[:, cfg.own_dim:].reshape(5, 3, NEIGHBOR_DIM)
+    nb[:, :2, 0], nb[:, 2, 0] = 1.0, 0.0                 # 前两艘存在，第三个位置为空
+    swapped = obs.clone()
+    sw = swapped[:, cfg.own_dim:].reshape(5, 3, NEIGHBOR_DIM)
+    sw[:, 0], sw[:, 1] = nb[:, 1].clone(), nb[:, 0].clone()
+    sw[:, 2, 1:] = 7.0                                   # 空位里的内容不应有影响
+    assert not torch.equal(obs, swapped)
+    with torch.no_grad():
+        assert torch.allclose(model.pi(obs), model.pi(swapped), atol=1e-5)
+        assert torch.allclose(model.value(obs), model.value(swapped), atol=1e-5)

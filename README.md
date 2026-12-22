@@ -9,6 +9,7 @@
 - 带惯性的船舶操纵模型（一阶 Nomoto 转首 + 舵机限速 + 纵向速度响应）
 - 测距射线感知岛屿，DCPA/TCPA 感知他船，奖励中包含简化的 COLREGs 约束
 - 自带 PPO 训练、评估、航迹图 / GIF，以及**面向普通人的 3D 交互式回放网页**
+- 训练途中自动存档，可以画出**失误率随训练量下降的学习曲线**，并回放 AI 在各个训练阶段的表现
 - 策略与船数、海域大小无关：用 8 艘船训练，可直接放到 30 艘船、12 km 的海域里跑
 
 ## 安装
@@ -39,11 +40,15 @@ python -m shiprl.evaluate --policy straight --episodes 500
 自己训练：
 
 ```bash
-python -m shiprl.train --n-ships 8 --n-envs 48 --total-steps 14000000 --out runs/my_run
+python -m shiprl.train --n-ships 8 --n-envs 64 --total-steps 40000000 --snapshots --out runs/my_run
 python -m shiprl.evaluate --model runs/my_run/model.pt
+
+# 把训练过程整理成学习曲线 + 分阶段回放，供回放网页使用
+python -m shiprl.learning --run runs/my_run --out models/learning.json
 ```
 
-4 核 CPU 上 1400 万步约需 15 分钟。训练曲线写在 `runs/<name>/progress.csv`。
+4 核 CPU 上约 1 万步/秒，4000 万步约需 1 小时（300 万步、约 5 分钟时到达率就能超过 95%）。
+训练曲线写在 `runs/<name>/progress.csv`；加 `--snapshots` 会按前密后疏的间隔保存阶段存档 `snap_<步数>.pt`。
 
 ## 回放网页
 
@@ -57,6 +62,8 @@ python -m shiprl.evaluate --model runs/my_run/model.pt
 - 每艘船一张状态卡片（航速、离目的地多远、正在留意哪艘船）
 - 自动生成的中文实况解说（「2号船向右转，避让3号船」），点击可跳转
 - 同一场景下一键对比「未训练的直航」和「训练后的 AI」
+- **学习过程**：失误率随训练量下降的曲线（按撞船 / 撞岛 / 超时分色）；点曲线上的阶段圆点，
+  可以回放同一片海由「还没开始学」「训练 30 万步」……直到训练结束的 AI 分别来开是什么样
 - 底部给出大量随机场景的整体到达率，避免只看挑出来的个例
 
 用 `--scene 场景:船数:随机种子[:海域边长km]` 指定要导出的场景，可重复多次，例如
@@ -77,13 +84,19 @@ python -m shiprl.evaluate --model runs/my_run/model.pt
 | 0 | 舵令：+1 左满舵，-1 右满舵（舵角 ±35°，舵机 5°/s） |
 | 1 | 车令：-1 最低航速 1 m/s，+1 最高航速 8 m/s |
 
-**观测**（每船 66 维，全部在本船坐标系下并归一化）
+**观测**（每船 108 维，全部在本船坐标系下并归一化）
 
 | 内容 | 维数 |
 |---|---|
 | 目标距离、目标方位 (cos, sin)、航速、转首角速度、舵角 | 6 |
 | 24 条测距射线（岛屿与海域边界，量程 1500 m） | 24 |
-| 最近 4 艘他船 ×（存在标志、相对位置、相对速度、DCPA、TCPA、本船是让路船、本船是直航船） | 36 |
+| 最近 6 艘他船 ×（存在标志、相对位置、相对速度、接近程度、方位、DCPA 危险程度、TCPA、碰撞危险度、本船是让路船、本船是直航船） | 78 |
+
+距离和 DCPA 以「越危险越接近 1」的形式给出，近处分辨率更高。
+
+**策略网络**（`shiprl/ppo.py`）：本船状态和测距射线直接进主干；每艘他船先经过同一个小网络编码，
+再做最大 / 平均池化。对他船共享权重，所以学会避让一艘船就等于学会避让任何一艘，
+输出与他船的排列顺序、数量无关。早期版本把他船特征直接拼接后送进 MLP，同样的训练量下失误多得多。
 
 **奖励**（权重都在 `shiprl/config.py` 的 `EnvConfig` 里）
 
@@ -130,37 +143,38 @@ shiprl/
   train.py       训练入口
   evaluate.py    评估、导出 PNG / GIF
   replay.py      导出交互式回放网页与解说
+  learning.py    整理学习过程（失误率曲线、分阶段回放）
   render.py      matplotlib 渲染
   baselines.py   直航基线
   viewer/        回放网页（index.html、app.js、3D 渲染 scene3d.js、three.min.js）
-models/          训练好的模型
+models/          训练好的模型、学习过程数据
 tests/           单元测试（pytest）
 ```
 
 ## 成绩
 
-`models/ppo_default.pt`：8 艘船、`mixed` 场景下分几个阶段累计训练约 1900 万步（中途调整过奖励权重并续训）。
-下表是确定性策略的评估结果，"到达率"按船统计；直航基线是不避让、直奔目标的对照。
+> 仓库里当前的 `models/ppo_default.pt` 是一次 4000 万步训练**中途**（约 319 万步）的存档，
+> 训练结束后会替换成最终模型并更新下表。
+
+确定性策略的评估结果，"到达率"按船统计：
 
 | 场景 | AI 到达率 | 船船碰撞 | 搁浅/出界 | 直航基线到达率 |
 |---|---|---|---|---|
-| random，4 船，6 km（500 回合） | 96.2% | 3.0% | 0.8% | 74.3% |
-| circle，4 船（500 回合） | 99.5% | – | – | – |
-| random，8 船，6 km（500 回合） | 93.0% | 5.8% | 1.2% | 66.0% |
-| circle，8 船（500 回合） | 98.7% | – | – | 4.1% |
-| random，30 船，12 km（60 回合） | 90.2% | 6.8% | 3.0% | 46.3% |
+| random，4 船，6 km（300 回合） | 98.2% | 0.0% | 1.8% | 74.3% |
+| random，8 船，6 km（300 回合） | 97.8% | 0.3% | 1.9% | 66.0% |
+| circle，8 船（200 回合） | 99.0% | 0.0% | 1.0% | 4.1% |
 
-30 船 / 12 km 的规模在训练中从未出现过，属于直接泛化。复现：
+作为对比，上一版模型（他船特征直接拼接进 MLP、观测里危险信号不突出）训练 1900 万步后，
+random 8 船的到达率是 93.0%，其中船船碰撞 5.8%。
 
 ```bash
-python -m shiprl.evaluate --model models/ppo_default.pt --scenario random --n-ships 8 --episodes 500
-python -m shiprl.evaluate --model models/ppo_default.pt --scenario random --n-ships 30 --world-km 12 --episodes 60
+python -m shiprl.evaluate --model models/ppo_default.pt --scenario random --n-ships 8 --episodes 300
 ```
 
 ## 已知局限
 
-- 模型并不完美：船越密失败越多（上表中 4%~10% 的船没能到达，主要是两船相撞）
-- 避让方向没有完全学会 COLREGs 的"向右转"惯例，回放解说里能看到不少向左转的避让
+- 模型并不完美，做不到绝对零失误：目前剩下的失误主要是撞岛
+- 避让方向不一定符合 COLREGs 的"向右转"惯例
 - 岛屿是圆形，海域没有风、流、浅水效应；船舶模型是一阶近似，不是完整的 MMG 模型
 - COLREGs 只做了对遇、交叉、追越的简化几何判定，没有覆盖能见度不良、狭水道等规则
 - 所有船都是同一个策略；与不守规则的船、不同类型的船混行的情况没有训练过

@@ -57,3 +57,30 @@ def test_export_writes_static_page(tmp_path):
     text = (tmp_path / "replay-data.js").read_text(encoding="utf-8")
     data = json.loads(text[len("window.SHIPRL_REPLAY = "):].rstrip().rstrip(";"))
     assert data["scenes"][0]["title"].startswith("环形对穿")
+
+
+def test_learning_curve_and_stage_scene(tmp_path):
+    """两个阶段存档 -> 学习曲线 + 分阶段回放场景，并能被回放网页导出。"""
+    import torch
+
+    from shiprl.learning import curve, load_snapshots, pick_stages, stage_label, stage_scene
+    from shiprl.ppo import ActorCritic, save_checkpoint
+
+    torch.manual_seed(0)
+    cfg = EnvConfig(max_steps=20)
+    for steps in (0, 400_000, 2_000_000):
+        save_checkpoint(str(tmp_path / f"snap_{steps:010d}.pt"), ActorCritic(cfg, hidden=16), cfg, {"steps": steps})
+    snaps = load_snapshots(str(tmp_path))
+    assert [s for s, _ in snaps] == [0, 400_000, 2_000_000]
+    assert [s for s, _ in pick_stages(snaps, [0, 300_000])] == [0, 400_000, 2_000_000]   # 最近的存档 + 最后一个
+    assert stage_label(0, False) == "还没开始学" and stage_label(2_000_000, True) == "训练结束 · 200 万步"
+
+    points = curve(snaps, "random", 3, 6000.0, episodes=4, seed=1)
+    assert [p["steps"] for p in points] == [0, 400_000, 2_000_000]
+    for p in points:
+        assert abs(p["success"] + p["ship_collision"] + p["grounding"] + p["timeout"] - 1.0) < 1e-3
+
+    scene = stage_scene(pick_stages(snaps, [0]), "random:3:2")
+    assert [p["key"] for p in scene["pilots"]] == ["stage0", "stage1"]
+    assert set(scene["runs"]) == {"stage0", "stage1"}
+    assert scene["runs"]["stage0"]["frames"][0] == scene["runs"]["stage1"]["frames"][0]   # 同一片海、同样的起点

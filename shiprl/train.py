@@ -37,6 +37,8 @@ def parse_args():
     p.add_argument("--hidden", type=int, default=256)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--resume", default=None, help="从已有 checkpoint 继续训练")
+    p.add_argument("--snapshots", action="store_true",
+                   help="训练途中按由密到疏的间隔保存阶段存档 snap_<步数>.pt，用于回看学习过程")
     return p.parse_args()
 
 
@@ -54,7 +56,7 @@ def main():
         prior_steps = int(extra.get("steps", 0))   # 累计训练量，写回新的 checkpoint
         model.train()
     else:
-        model = ActorCritic(cfg.obs_dim, cfg.act_dim, args.hidden)
+        model = ActorCritic(cfg, args.hidden)
     optimizer = torch.optim.Adam(model.parameters(), lr=args.lr, eps=1e-5)
 
     T, E, M = args.rollout, cfg.n_envs, cfg.n_ships
@@ -72,6 +74,13 @@ def main():
     log_file = open(log_path, "w", newline="")
     writer = csv.writer(log_file)
     writer.writerow(["steps", "success", "collision", "grounding", "timeout", "return", "entropy", "v_loss", "sps"])
+
+    def snapshot(steps):
+        save_checkpoint(os.path.join(args.out, f"snap_{steps:010d}.pt"), model, cfg, {"steps": steps})
+
+    next_snap = 250_000
+    if args.snapshots:
+        snapshot(prior_steps)
 
     obs = env.reset()
     steps_done, update, t0 = 0, 0, time.time()
@@ -109,6 +118,9 @@ def main():
                            max_grad_norm=args.max_grad_norm)
         steps_done += int(mask.sum())
         update += 1
+        if args.snapshots and steps_done >= next_snap:
+            snapshot(prior_steps + steps_done)
+            next_snap = max(steps_done + 250_000, int(steps_done * 1.3))   # 前期密、后期疏
 
         st = np.asarray(recent) if recent else np.zeros(1)
         row = [steps_done] + [float((st == k).mean()) for k in (SUCCESS, COLLISION, GROUNDING, TIMEOUT)] + [
@@ -123,6 +135,8 @@ def main():
             save_checkpoint(os.path.join(args.out, "model.pt"), model, cfg, {"steps": prior_steps + steps_done})
 
     save_checkpoint(os.path.join(args.out, "model.pt"), model, cfg, {"steps": prior_steps + steps_done})
+    if args.snapshots:
+        snapshot(prior_steps + steps_done)
     log_file.close()
     print(f"saved {os.path.join(args.out, 'model.pt')}")
 

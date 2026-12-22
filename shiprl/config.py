@@ -4,7 +4,8 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
-NEIGHBOR_DIM = 9  # 观测中每艘他船的特征数
+NEIGHBOR_DIM = 13  # 观测中每艘他船的特征数
+OWN_DIM = 6        # 观测中本船自身状态的特征数
 
 
 @dataclass
@@ -40,7 +41,7 @@ class EnvConfig:
     # ---- 传感器 ----
     n_rays: int = 24            # 测距射线数（探测岛屿与海域边界）
     lidar_range: float = 1500.0
-    n_neighbors: int = 4        # 观测中包含的最近他船数
+    n_neighbors: int = 6        # 观测中包含的最近他船数
     sensor_range: float = 3000.0  # 他船探测距离（AIS/雷达）
 
     # ---- 任务 ----
@@ -56,8 +57,8 @@ class EnvConfig:
     w_risk: float = 0.3         # 碰撞危险度（由 DCPA/TCPA 计算）的惩罚
     w_proximity: float = 0.1    # 侵入他船安全领域的惩罚
     ship_safe_dist: float = 500.0
-    w_obstacle: float = 0.05    # 贴近岛屿/边界的惩罚
-    obstacle_safe_dist: float = 150.0
+    w_obstacle: float = 0.1     # 贴近岛屿/边界的惩罚
+    obstacle_safe_dist: float = 300.0
     stand_on_risk_share: float = 0.3  # 直航船承担的危险度比例（让路船为 1）
     w_colregs: float = 0.2      # COLREGs：应右转避让时却向左转的惩罚
     w_stand_on: float = 0.05    # COLREGs：作为直航船时乱转向的惩罚
@@ -79,7 +80,12 @@ class EnvConfig:
 
     @property
     def obs_dim(self) -> int:
-        return 6 + self.n_rays + NEIGHBOR_DIM * self.n_neighbors
+        return self.own_dim + NEIGHBOR_DIM * self.n_neighbors
+
+    @property
+    def own_dim(self) -> int:
+        """观测中与他船无关的部分：本船状态 + 测距射线。"""
+        return OWN_DIM + self.n_rays
 
     @property
     def act_dim(self) -> int:

@@ -211,6 +211,8 @@ def main():
     p.add_argument("--scene", action="append", metavar="SCENARIO:SHIPS:SEED[:WORLD_KM]",
                    help="可重复指定，例如 circle:6:3 或 random:30:5:12（默认导出三个示例场景）")
     p.add_argument("--benchmark-episodes", type=int, default=300, help="整体成绩统计的回合数，0 表示跳过")
+    p.add_argument("--learning", default="models/learning.json",
+                   help="学习过程数据（python -m shiprl.learning 生成）；文件不存在则网页里不显示这一节")
     args = p.parse_args()
 
     from .ppo import load_checkpoint
@@ -236,6 +238,12 @@ def main():
         "benchmark": build_benchmark(policies, cfg, conditions, args.benchmark_episodes)
         if args.benchmark_episodes > 0 else [],
     }
+    if args.learning and os.path.exists(args.learning):
+        with open(args.learning, encoding="utf-8") as fh:
+            learning = json.load(fh)
+        scenes.append(learning.pop("scene"))          # 各训练阶段的回放作为一个额外的场景
+        learning["sceneId"] = scenes[-1]["id"]
+        data["learning"] = learning
     print(f"saved {export(data, args.out)}")
 
 
